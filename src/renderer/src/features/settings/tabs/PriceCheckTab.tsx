@@ -9,6 +9,7 @@ import {
   normalizePriceOption,
   RESULTS_VIEW_OPTIONS,
   STATUS_OPTIONS,
+  TIMELESS_SEARCH_OPTIONS,
 } from '@renderer/shared/trade-settings'
 import { SettingSelectBox } from '@renderer/components/primitives/SettingSelectBox'
 import { SettingToggleBox } from '@renderer/components/primitives/SettingToggleBox'
@@ -53,7 +54,7 @@ export function PriceCheckTab({ settings, update, updateProfile, tryHotkey }: Pr
       <div className="grid grid-cols-2 gap-x-2 gap-y-[10px]">
         <SettingSelectBox
           label={m.settings_pc_trade_listings()}
-          value={settings.tradeStatus ?? 'available'}
+          value={settings.tradeStatus ?? 'securable'}
           options={STATUS_OPTIONS}
           onChange={(v) => update('tradeStatus', v)}
         />
@@ -109,6 +110,12 @@ export function PriceCheckTab({ settings, update, updateProfile, tryHotkey }: Pr
           options={AFFIXES_PRECHECKED_OPTIONS}
           onChange={(v) => update('tradeAffixesPrechecked', v)}
         />
+        <SettingSelectBox
+          label={m.settings_pc_timeless_search()}
+          value={settings.tradeTimelessSearch ?? 'seed'}
+          options={TIMELESS_SEARCH_OPTIONS}
+          onChange={(v) => update('tradeTimelessSearch', v)}
+        />
       </div>
 
       <div className="settings-section-title mt-3">{m.settings_pc_additional()}</div>
@@ -124,6 +131,11 @@ export function PriceCheckTab({ settings, update, updateProfile, tryHotkey }: Pr
           label={m.settings_pc_keep_unchecked()}
           checked={settings.tradeKeepUncheckedVisible ?? false}
           onChange={(val) => update('tradeKeepUncheckedVisible', val)}
+        />
+        <SettingToggleBox
+          label={m.settings_pc_no_fade_unchecked()}
+          checked={settings.tradeNoFadeUnchecked ?? false}
+          onChange={(val) => update('tradeNoFadeUnchecked', val)}
         />
         <SettingToggleBox
           label={m.settings_pc_never_autosearch()}

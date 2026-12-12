@@ -1,4 +1,5 @@
-import { app, crashReporter, ipcMain, screen } from 'electron'
+import { app, crashReporter, ipcMain, screen, shell } from 'electron'
+import { externalLinkUrl } from '@shared/external-link'
 import { installEarlyDiagnostics, recordMainBreadcrumb, recordMainDiagnostic } from './diagnostics'
 
 // Prevent unhandled JS exceptions from crashing the native overlay thread
@@ -29,9 +30,8 @@ installEarlyDiagnostics()
 // uncaughtException handler, so this is the only trace it leaves on Windows.
 crashReporter.start({ uploadToServer: false })
 
-import { execSync } from 'node:child_process'
 import Store from 'electron-store'
-import { OverlayController } from 'electron-overlay-window'
+import { currentEnv, platform, relaunchArgs } from '@scalpel/platform'
 import { hideOverlay, showOverlay, getOverlayWindow, setCloseOnClickOutside, setWindowInputFocused } from './overlay'
 import { createAppWindow, showAppWindow, getAppWindow } from './app-window'
 import {
@@ -49,6 +49,8 @@ import {
   suspendHotkeysForFocusAway,
   setStashScrollEnabled,
   setStashScrollModifier,
+  setWheelClickEnabled,
+  setWheelClickToggleKey,
   pasteRegexToPoESearch,
   sendChatCommand,
 } from './hotkeys'
@@ -64,9 +66,11 @@ import {
   createOpenCraftOfExileHandler,
   createPriceCheckHandler,
   reEvaluateLastItem,
+  runMainHotkeyFlow,
   setOpenSide,
   setEvaluationStore,
 } from './evaluation'
+import { getStreamRuntime } from './handlers/stream'
 import { initLearning } from './learning'
 import { initMainLocale } from './locale'
 import { flushAll as flushPluginStorage } from './plugins/storage'
@@ -107,6 +111,7 @@ import {
 import { captureRadialBackdrop } from './radial-backdrop'
 import { warpCursorTo } from './cursor-warp'
 import { getGameCursorPosition } from './screen-capture/cursor'
+import { desktop } from './desktop'
 import { pluginSliceIcon, RADIAL_MACRO_ACTION, type RadialMenuSettings } from '@shared/contracts/radial'
 import { IPC_CHANNELS } from '@shared/contracts/ipc'
 import type { AppSettings, CheatSheetsSettings, GameVariant, LegacyAppSettings, RegexPreset } from '@shared/types'
@@ -128,12 +133,9 @@ import { relaunchApp } from './relaunch'
 
 // ---- Linux display-server setup --------------------------------------------
 
-if (
-  process.platform === 'linux' &&
-  process.env.WAYLAND_DISPLAY &&
-  !process.argv.some((a) => a.startsWith('--ozone-platform='))
-) {
-  relaunchApp([...process.argv.slice(1), '--ozone-platform=x11'])
+const displayServerArgs = relaunchArgs(currentEnv())
+if (displayServerArgs) {
+  relaunchApp(displayServerArgs)
   app.exit(0)
 }
 
@@ -143,14 +145,7 @@ if (process.platform === 'linux') {
 
 // ---- Elevation detection ---------------------------------------------------
 
-function isElevated(): boolean {
-  try {
-    execSync('net session', { stdio: 'ignore' })
-    return true
-  } catch {
-    return false
-  }
-}
+const { isElevated } = platform()
 
 // ---- Persistent settings ---------------------------------------------------
 
@@ -166,7 +161,7 @@ const store = new Store<AppSettings>({
     useCurrentZoneAreaLevel: false,
     reloadOnSave: true,
     updateChannel: 'stable',
-    tradeStatus: 'available',
+    tradeStatus: 'securable',
     tradeCollapseListings: true,
     previewVolume: 0.25,
     priceCheckDefaultPercent: 90,
@@ -177,6 +172,8 @@ const store = new Store<AppSettings>({
     appMacros: [],
     stashScrollEnabled: false,
     stashScrollModifier: 'Ctrl',
+    wheelClickEnabled: false,
+    wheelClickToggleKey: 'CapsLock',
     poeVersion: 1,
     regexPresetsPoe1: [],
     regexPresetsPoe2: [],
@@ -203,8 +200,24 @@ if (store.get('reloadOnSave') === undefined) store.set('reloadOnSave', true)
 if (store.get('useCurrentZoneAreaLevel') === undefined) store.set('useCurrentZoneAreaLevel', false)
 if (store.get('stashScrollEnabled') === undefined) store.set('stashScrollEnabled', false)
 if (store.get('stashScrollModifier') === undefined) store.set('stashScrollModifier', 'Ctrl')
+if (store.get('wheelClickEnabled') === undefined) store.set('wheelClickEnabled', false)
+if (store.get('wheelClickToggleKey') === undefined) store.set('wheelClickToggleKey', 'CapsLock')
 if (store.get('openSide') === undefined) store.set('openSide', 'both')
-if ((store.get('tradeStatus') as string) === 'any') store.set('tradeStatus', 'available')
+// Before April 2026 the "Both" option was stored as 'any'. 'any' is now its own
+// option (#691: include offline sellers), so map the legacy value once, behind a
+// flag, rather than on every launch -- that would silently undo a user picking Any.
+if (!store.get('tradeStatusLegacyAnyMigrated' as keyof AppSettings)) {
+  if ((store.get('tradeStatus') as string) === 'any') store.set('tradeStatus', 'available')
+  store.set('tradeStatusLegacyAnyMigrated' as keyof AppSettings, true)
+}
+// #673: the default moved from 'available' (Both) to 'securable' (Instant buyout).
+// electron-store persists defaults on first run, so every existing config holds
+// 'available' whether or not the user picked it; flip it once, behind a flag, so a
+// user who switches back to Both afterwards keeps that choice.
+if (!store.get('tradeStatusInstantDefaultApplied' as keyof AppSettings)) {
+  if (store.get('tradeStatus') === 'available') store.set('tradeStatus', 'securable')
+  store.set('tradeStatusInstantDefaultApplied' as keyof AppSettings, true)
+}
 if (store.get('themeId') === undefined) store.set('themeId', 'default')
 if (store.get('customThemePalette') === undefined) store.set('customThemePalette', null)
 if (store.get('adaptiveDefaultsMode') === undefined) store.set('adaptiveDefaultsMode', 'eager')
@@ -382,9 +395,11 @@ app.whenReady().then(() => {
   const REGEX_REMOTE_FLUSH_EPS = 0.01
   function regexRemoteFlushLeft(anchor: { fracX: number } | null): boolean {
     if (!anchor || !getCurrentPanelState().leftPanelOpen) return false
-    return Math.abs(anchor.fracX - leftDockFracX(OverlayController.targetBounds)) < REGEX_REMOTE_FLUSH_EPS
+    return Math.abs(anchor.fracX - leftDockFracX(platform().windowTracker.targetBounds)) < REGEX_REMOTE_FLUSH_EPS
   }
   let regexRemoteToggleBusy = false
+  // Held-key repeat would otherwise open one browser tab per repeat.
+  let externalLinkBusy = false
 
   ipcMain.handle('regex-remote:mount-state', () => regexRemoteFlushLeft(getOverlayAnchor('regex-remote')))
 
@@ -396,7 +411,7 @@ app.whenReady().then(() => {
       },
       focusGame: () => {
         try {
-          OverlayController.focusTarget()
+          platform().windowTracker.focusTarget()
         } catch {}
       },
       paste: (regex) => {
@@ -409,13 +424,20 @@ app.whenReady().then(() => {
   ipcMain.on('regex-remote:close', () => getRegexRemoteOverlay()?.hide())
   ipcMain.on('regex-remote:hand-focus', () => {
     try {
-      OverlayController.focusTarget()
+      platform().windowTracker.focusTarget()
     } catch {}
   })
 
   const dispatchAppMacro = (action: string, tag?: string, presetId?: string): void => {
     if (action === RADIAL_MACRO_ACTION) {
       toggleRadialMenu()
+      return
+    }
+    if (action === 'streamUpdateSlot') {
+      // One copy of the hovered item, read privately (no overlay, no evaluation).
+      void getStreamRuntime()?.patchFromHoveredItem(() =>
+        runMainHotkeyFlow(store, isElevated, { showOverlay: false, dispatch: false }),
+      )
       return
     }
     if (action === 'pasteRegex') {
@@ -480,15 +502,29 @@ app.whenReady().then(() => {
       overlayWin.webContents.send('plugin-macro', action)
       return
     }
+    if (action === 'openWiki' || action === 'openPoeDb') {
+      // Private read of the hovered item, then straight to the browser: the
+      // overlay never opens and the item view isn't hijacked (#684).
+      if (externalLinkBusy) return
+      externalLinkBusy = true
+      const target = action === 'openWiki' ? 'wiki' : 'poedb'
+      void runMainHotkeyFlow(store, isElevated, { showOverlay: false, dispatch: false })
+        .then((item) => {
+          if (!item?.name) return
+          const version = store.get(PROFILE_VERSION_KEY) === 2 ? 2 : 1
+          return shell.openExternal(externalLinkUrl(target, item, version))
+        })
+        .catch((e) => recordMainDiagnostic('open-external-link', e))
+        .finally(() => {
+          externalLinkBusy = false
+        })
+      return
+    }
     const overlayWin = getOverlayWindow()
     if (!overlayWin || overlayWin.isDestroyed()) return
     if (action === 'openAudit') {
       onHotkeyFired()
       overlayWin.webContents.send('open-view', 'audit')
-    } else if (action === 'openWiki' || action === 'openPoeDb') {
-      onHotkeyFired()
-      const target = action === 'openWiki' ? 'wiki' : 'poedb'
-      overlayWin.webContents.send('open-link-pending', target)
     } else {
       const view = APP_MACRO_VIEWS[action] ?? 'setup'
       overlayWin.webContents.send('open-view', view)
@@ -514,10 +550,10 @@ app.whenReady().then(() => {
     onAnchorChanged: (anchor) => {
       getRegexRemoteOverlay()?.send('regex-remote:mount-changed', regexRemoteFlushLeft(anchor))
       try {
-        OverlayController.focusTarget()
+        platform().windowTracker.focusTarget()
       } catch {}
     },
-    getTargetBounds: () => OverlayController.targetBounds,
+    getTargetBounds: () => platform().windowTracker.targetBounds,
     getPanelState: () => getCurrentPanelState(),
   })
   registerRadialMenuOverlay({
@@ -525,7 +561,7 @@ app.whenReady().then(() => {
     getScale: () => (store.get('radialMenu') as RadialMenuSettings | undefined)?.scale,
     isDev: () => store.get('developerMode') === true,
     getGameCursor: getGameCursorPosition,
-    getScreenCursor: () => screen.getCursorScreenPoint(),
+    getScreenCursor: () => desktop.getCursorScreenPoint(),
     // Tab icon, else the manifest's - see pluginSliceIcon. Resolved at open
     // rather than stored, so an install or an in-place update is picked up
     // without anything having to invalidate a cache.
@@ -536,11 +572,7 @@ app.whenReady().then(() => {
       ),
     captureBackdrop: captureRadialBackdrop,
     warpTo: warpCursorTo,
-    focusGame: () => {
-      try {
-        OverlayController.focusTarget()
-      } catch {}
-    },
+    focusGame: () => desktop.focusGame(),
     defer: (fn) => setTimeout(fn, 50),
     fire: {
       filter: () => void onHotkeyFired(),
@@ -565,6 +597,8 @@ app.whenReady().then(() => {
   subscribeToPoeMoves()
   setStashScrollEnabled(store.get('stashScrollEnabled') ?? false)
   setStashScrollModifier(store.get('stashScrollModifier') ?? 'Ctrl')
+  setWheelClickToggleKey(store.get('wheelClickToggleKey'))
+  if (!IS_E2E) setWheelClickEnabled(store.get('wheelClickEnabled') ?? false)
   setOpenSide(store.get('openSide') ?? 'both')
 
   ipcMain.on('suspend-hotkeys', () => suspendHotkeys())
@@ -618,7 +652,8 @@ app.on('will-quit', () => {
   stopHotkeyListener()
   stopOnlineSync()
   recordMainBreadcrumb('will-quit complete')
-  if (process.platform === 'linux') app.exit(0)
+  // Let Electron finish shutting down its child processes before the AppImage
+  // runtime unmounts their executables. app.exit() interrupts that teardown.
 })
 
 app.on('window-all-closed', () => {

@@ -22,6 +22,7 @@ import {
   lookupItemPrice,
   lookupPrice,
   lookupPriceForItem,
+  lookupScryingOrbPrice,
   lookupUniquePriceForBase,
   processDenseResponse,
   subscribePriceUpdates,
@@ -354,6 +355,28 @@ describe('processDenseResponse price entries', () => {
     expect(doctor?.category).toBe('divination-cards')
   })
 
+  it('carries the ninja variant onto plugin entries when a row has one', () => {
+    const resp = {
+      currencyOverviews: [{ type: 'Currency', lines: [{ name: 'Divine Orb', chaos: 200 }] }],
+      itemOverviews: [
+        {
+          type: 'UniqueAccessory',
+          lines: [
+            { name: 'Mageblood', variant: '5 Flasks, Heavy Belt', chaos: 350000 },
+            { name: 'Mageblood', variant: '2 Flasks, Heavy Belt', chaos: 10000 },
+          ],
+        },
+      ],
+    }
+    const entries: PriceEntry[] = []
+    processDenseResponse(resp as never, entries)
+    expect(entries.filter((e) => e.name === 'Mageblood').map((e) => e.variant)).toEqual([
+      '5 Flasks, Heavy Belt',
+      '2 Flasks, Heavy Belt',
+    ])
+    expect(entries.find((e) => e.name === 'Divine Orb')).not.toHaveProperty('variant')
+  })
+
   it('backfills divineValue for entries seen before Divine Orb in the response', () => {
     const resp = {
       currencyOverviews: [
@@ -404,6 +427,303 @@ describe('processDenseResponse price entries', () => {
     processDenseResponse(resp as never, entries)
     expect(entries.filter((e) => e.name === 'Chaos Orb')).toHaveLength(1)
     expect(lookupPrice('Chaos Orb', 'Chaos Orb')?.graph).toEqual([0, 1])
+  })
+
+  it('prices Wombgifts by itemLevel tier variant', () => {
+    const resp = {
+      currencyOverviews: [{ type: 'Currency', lines: [{ name: 'Divine Orb', chaos: 135 }] }],
+      itemOverviews: [
+        {
+          type: 'Wombgift',
+          lines: [
+            { name: 'Ancient Wombgift', variant: '40', chaos: 67.6 },
+            { name: 'Ancient Wombgift', variant: '68', chaos: 18.6 },
+            { name: 'Ancient Wombgift', variant: '75', chaos: 18 },
+            { name: 'Ancient Wombgift', variant: '84', chaos: 18 },
+          ],
+        },
+      ],
+    }
+    processDenseResponse(resp as never, [])
+
+    const womb = (itemLevel: number) => ({
+      name: 'Ancient Wombgift',
+      baseType: 'Ancient Wombgift',
+      rarity: 'Normal',
+      itemClass: 'Wombgifts',
+      itemLevel,
+    })
+    expect(lookupPriceForItem(womb(45))?.chaosValue).toBe(67.6)
+    expect(lookupPriceForItem(womb(70))?.chaosValue).toBe(18.6)
+    expect(lookupPriceForItem(womb(80))?.chaosValue).toBe(18)
+    expect(lookupPriceForItem(womb(84))?.chaosValue).toBe(18)
+  })
+
+  it('prices Viscera variants by normalized implicit modifiers and backfills divineValue', () => {
+    const resp = {
+      currencyOverviews: [],
+      itemOverviews: [
+        {
+          type: 'Viscera',
+          lines: [
+            { name: "Coven Queen's Crown", variant: '+# to maximum number of Spectres', chaos: 47210 },
+            { name: "Coven Queen's Crown", variant: '#% more Maximum Life', chaos: 2025 },
+            {
+              name: 'Greater Solar Shield',
+              variant:
+                '#% of Cold Damage from Hits taken as Fire Damage / #% of Lightning Damage from Hits taken as Fire Damage',
+              chaos: 405,
+            },
+          ],
+        },
+      ],
+      // Put Divine Orb after Viscera so backfill is exercised on visceraPriceMap too
+    }
+    resp.currencyOverviews.push({ type: 'Currency', lines: [{ name: 'Divine Orb', chaos: 135 }] } as never)
+    processDenseResponse(resp as never, [])
+
+    const spectres = lookupPriceForItem({
+      name: "Coven Queen's Crown",
+      baseType: 'Head',
+      rarity: 'Unique',
+      itemClass: 'Viscera',
+      implicits: ['+1 to maximum number of Spectres (implicit)'],
+    })
+    expect(spectres?.chaosValue).toBe(47210)
+    expect(spectres?.divineValue).toBeCloseTo(47210 / 135)
+
+    const life = lookupPriceForItem({
+      name: "Coven Queen's Crown",
+      baseType: 'Head',
+      rarity: 'Unique',
+      itemClass: 'Viscera',
+      implicits: ['6% more Maximum Life (implicit)'],
+    })
+    expect(life?.chaosValue).toBe(2025)
+
+    const multi = lookupPriceForItem({
+      name: 'Greater Solar Shield',
+      baseType: 'Torso',
+      rarity: 'Normal',
+      itemClass: 'Viscera',
+      implicits: [
+        '9% of Cold Damage from Hits taken as Fire Damage (implicit)',
+        '8% of Lightning Damage from Hits taken as Fire Damage (implicit)',
+      ],
+    })
+    expect(multi?.chaosValue).toBe(405)
+    expect(multi?.divineValue).toBe(3)
+  })
+
+  it('tags known PoE1 overview types with ninjaCategory and omits it for BaseType', () => {
+    const resp = {
+      currencyOverviews: [],
+      itemOverviews: [
+        { type: 'Thread', lines: [{ name: 'Abyss Thread', chaos: 4.5 }] },
+        { type: 'BaseType', lines: [{ name: 'Chain Belt', chaos: 5 }] },
+      ],
+    }
+    const entries: PriceEntry[] = []
+    processDenseResponse(resp as never, entries)
+    expect(lookupPrice('Abyss Thread', 'Abyss Thread')?.ninjaCategory).toBe('threads')
+    expect(lookupPrice('Chain Belt', 'Chain Belt')?.ninjaCategory).toBeUndefined()
+  })
+
+  it('prices ShrineBelt variants by sorted shrine explicit modifiers', () => {
+    const resp = {
+      currencyOverviews: [{ type: 'Currency', lines: [{ name: 'Divine Orb', chaos: 135 }] }],
+      itemOverviews: [
+        {
+          type: 'ShrineBelt',
+          lines: [
+            { name: 'Screams of the Desiccated', variant: 'Echoing, Replenishing', chaos: 935900 },
+            { name: 'Screams of the Desiccated', variant: 'Acceleration', chaos: 1000 },
+          ],
+        },
+      ],
+    }
+    processDenseResponse(resp as never, [])
+
+    expect(
+      lookupPriceForItem({
+        name: 'Screams of the Desiccated',
+        baseType: 'Leather Belt',
+        rarity: 'Unique',
+        itemClass: 'Belts',
+        explicits: [
+          'Players have Replenishing Shrine Buff while affected by no Flasks',
+          'Players have Echoing Shrine Buff while affected by no Flasks',
+        ],
+      })?.chaosValue,
+    ).toBe(935900)
+  })
+
+  it('prices ForbiddenJewel variants by jewel name and allocated notable', () => {
+    const resp = {
+      currencyOverviews: [{ type: 'Currency', lines: [{ name: 'Divine Orb', chaos: 135 }] }],
+      itemOverviews: [
+        {
+          type: 'ForbiddenJewel',
+          lines: [
+            { name: 'Profane Bloom', variant: 'Forbidden Flame, Profane Bloom', chaos: 42390 },
+            { name: "Ngamahu, Flame's Advance", variant: "Forbidden Flesh, Ngamahu, Flame's Advance", chaos: 29700 },
+          ],
+        },
+      ],
+    }
+    processDenseResponse(resp as never, [])
+
+    expect(
+      lookupPriceForItem({
+        name: 'Forbidden Flame',
+        baseType: 'Crimson Jewel',
+        rarity: 'Unique',
+        itemClass: 'Jewels',
+        explicits: ['Allocates Profane Bloom if you have the matching modifier on Forbidden Flesh'],
+      })?.chaosValue,
+    ).toBe(42390)
+
+    expect(
+      lookupPriceForItem({
+        name: 'Forbidden Flesh',
+        baseType: 'Cobalt Jewel',
+        rarity: 'Unique',
+        itemClass: 'Jewels',
+        explicits: ["Allocates Ngamahu, Flame's Advance if you have the matching modifier on Forbidden Flame"],
+      })?.chaosValue,
+    ).toBe(29700)
+  })
+
+  it('prices ImbuedGem variants by imbue support without colliding with regular SkillGem prices', () => {
+    const resp = {
+      currencyOverviews: [{ type: 'Currency', lines: [{ name: 'Divine Orb', chaos: 135 }] }],
+      itemOverviews: [
+        {
+          // poe.ninja's live gem variants separate level and quality with "/".
+          type: 'SkillGem',
+          lines: [
+            { name: 'Flame Surge', variant: '1', chaos: 1 },
+            { name: 'Flame Surge', variant: '20/20', chaos: 15 },
+            { name: 'Flame Surge', variant: '21/23c', chaos: 330 },
+          ],
+        },
+        {
+          // Listed after SkillGem, as in the live response.
+          type: 'ImbuedGem',
+          lines: [
+            { name: 'Flame Surge', variant: 'Disempower', chaos: 1234689 },
+            { name: 'Flame Surge', variant: 'Ice Bite', chaos: 26 },
+          ],
+        },
+      ],
+    }
+    processDenseResponse(resp as never, [])
+
+    expect(
+      lookupPriceForItem({
+        name: 'Flame Surge',
+        baseType: 'Flame Surge',
+        rarity: 'Gem',
+        itemClass: 'Active Skill Gems',
+        gemLevel: 20,
+        quality: 20,
+        imbues: ['Supported by Level 1 Disempower'],
+      })?.chaosValue,
+    ).toBe(1234689)
+
+    expect(
+      lookupPriceForItem({
+        name: 'Flame Surge',
+        baseType: 'Flame Surge',
+        rarity: 'Gem',
+        itemClass: 'Active Skill Gems',
+        gemLevel: 20,
+        quality: 20,
+      })?.chaosValue,
+    ).toBe(15)
+
+    expect(
+      lookupPriceForItem({
+        name: 'Flame Surge',
+        baseType: 'Flame Surge',
+        rarity: 'Gem',
+        itemClass: 'Active Skill Gems',
+        gemLevel: 21,
+        quality: 23,
+        corrupted: true,
+      })?.chaosValue,
+    ).toBe(330)
+
+    // The name-only fallback must never hold an imbued copy's price.
+    expect(lookupPrice('Flame Surge', 'Flame Surge')?.chaosValue).not.toBe(26)
+  })
+
+  it('resolves a gem name to SkillGem even when ImbuedGem entries share it', () => {
+    _setPriceEntriesForTests(
+      [
+        { name: 'Flame Surge', category: 'skill-gem', chaosValue: 15, ninjaType: 'SkillGem', variant: '20/20' },
+        { name: 'Flame Surge', category: 'imbued-gem', chaosValue: 26, ninjaType: 'ImbuedGem', variant: 'Ice Bite' },
+      ],
+      Date.now(),
+    )
+    expect(getNinjaType('Flame Surge')).toBe('SkillGem')
+  })
+})
+
+describe('Scrying Orb prices', () => {
+  it('reads the ScryingOrb overview by bare area name, case-insensitively', () => {
+    processDenseResponse(
+      {
+        currencyOverviews: [{ type: 'Currency', lines: [{ name: 'Divine Orb', chaos: 172 }] }],
+        itemOverviews: [
+          {
+            type: 'ScryingOrb',
+            lines: [
+              { name: 'Necropolis', chaos: 1393 },
+              { name: 'Dunes', chaos: 8 },
+            ],
+          },
+        ],
+      },
+      [],
+    )
+    expect(lookupScryingOrbPrice('Necropolis')?.chaosValue).toBe(1393)
+    expect(lookupScryingOrbPrice('dunes')?.chaosValue).toBe(8)
+    expect(lookupScryingOrbPrice('Colonnade')).toBeUndefined()
+  })
+
+  it('keeps other overviews out of the scrying map', () => {
+    processDenseResponse(
+      {
+        currencyOverviews: [],
+        itemOverviews: [{ type: 'DivinationCard', lines: [{ name: 'Atoll', chaos: 3 }] }],
+      },
+      [],
+    )
+    expect(lookupScryingOrbPrice('Atoll')).toBeUndefined()
+  })
+
+  it('prices a Scrying Orb item by its bound area, and leaves an area-less one unpriced', () => {
+    processDenseResponse(
+      {
+        currencyOverviews: [{ type: 'Currency', lines: [{ name: 'Divine Orb', chaos: 172 }] }],
+        itemOverviews: [{ type: 'ScryingOrb', lines: [{ name: 'Sunken City', chaos: 5 }] }],
+      },
+      [],
+    )
+    const orb = (scryingArea?: string): Parameters<typeof lookupItemPrice>[0] => ({
+      ...baseItem({
+        name: 'Scrying Orb',
+        baseType: 'Scrying Orb',
+        rarity: 'Currency',
+        itemClass: 'Stackable Currency',
+      }),
+      scryingArea,
+    })
+    expect(lookupItemPrice(orb('Sunken City'))?.chaosValue).toBe(5)
+    expect(lookupPriceForItem(orb('Sunken City'))?.chaosValue).toBe(5)
+    expect(lookupItemPrice(orb('Colonnade'))).toBeUndefined()
+    expect(lookupItemPrice(orb())).toBeUndefined()
   })
 })
 

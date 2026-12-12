@@ -25,7 +25,16 @@ function fetchJson(url: string, timeoutMs = 10000): Promise<unknown> {
     // any request that echoes it back (#429); with the default jar a challenged
     // league fetch fails silently and strands users on the stale bundled list,
     // worst of all on league-launch day. See commonRequestOpts in trade.ts.
-    const request = net.request({ url, useSessionCookies: false, referrerPolicy: 'no-referrer-when-downgrade' })
+    // no-store: trade2 serves its league list with max-age=14400, so Chromium's
+    // HTTP cache answered every "Refresh" from disk for four hours after a
+    // league launched. Leagues are fetched rarely enough that caching buys
+    // nothing.
+    const request = net.request({
+      url,
+      useSessionCookies: false,
+      referrerPolicy: 'no-referrer-when-downgrade',
+      cache: 'no-store',
+    })
     let data = ''
     const timer = setTimeout(() => {
       try {
@@ -36,6 +45,14 @@ function fetchJson(url: string, timeoutMs = 10000): Promise<unknown> {
       reject(new Error('timeout'))
     }, timeoutMs)
     request.on('response', (response) => {
+      // A Cloudflare challenge or 429 used to surface only as a JSON parse
+      // error. Name the status so launch-day failures are diagnosable.
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        clearTimeout(timer)
+        reject(new Error(`HTTP ${response.statusCode}`))
+        response.on('data', () => {})
+        return
+      }
       response.on('data', (chunk) => {
         data += chunk.toString()
       })
@@ -73,9 +90,19 @@ export function parseLeagueList(json: unknown, version: 1 | 2): string[] | null 
   return ids.length > 0 ? ids : null
 }
 
+/** The league list URL with a per-minute cache-buster. Cloudflare caches
+ *  /data/leagues per edge well past its max-age (a 33-minute-old HIT was
+ *  observed against max-age=120), so on launch day whether a user saw the new
+ *  league depended on which edge they hit. Any query string forces an origin
+ *  fetch; bucketing to the minute lets users on one edge still share that
+ *  fetch instead of every refresh reaching GGG's origin. */
+export function leaguesUrl(version: 1 | 2, now: number = Date.now()): string {
+  return `${getTradeUrls(version).leagues}?_=${Math.floor(now / 60_000)}`
+}
+
 export async function fetchLeagueList(version: 1 | 2): Promise<string[] | null> {
   try {
-    return parseLeagueList(await fetchJson(getTradeUrls(version).leagues), version)
+    return parseLeagueList(await fetchJson(leaguesUrl(version)), version)
   } catch (err) {
     console.error(`[leagues] fetch poe${version} failed:`, err)
     return null
@@ -84,6 +111,9 @@ export async function fetchLeagueList(version: 1 | 2): Promise<string[] | null> 
 
 export function migrateLeague(current: string, fresh: readonly string[]): string | null {
   if (!current || fresh.includes(current)) return null
+  // Private leagues are absent from the public league list. Their PL id
+  // distinguishes them from public challenge leagues that have rotated out.
+  if (/\(PL\d+\)\s*$/.test(current)) return null
   return currentTradeLeague(fresh, { hardcore: isHardcoreLeague(current) }) ?? current
 }
 
@@ -125,14 +155,31 @@ function migrateProfileLeagues(
   return changed
 }
 
+export interface LeagueRefreshResult {
+  changed: Array<keyof AppSettings | 'activeProfile'>
+  /** Whether each game's live fetch succeeded; null when the cooldown skipped
+   *  the network entirely. */
+  fetched: { poe1: boolean; poe2: boolean } | null
+}
+
 export async function refreshLeagues(
   store: Store<AppSettings>,
   fetcher: LeagueFetcher = fetchLeagueList,
   options: { force?: boolean } = {},
 ): Promise<Array<keyof AppSettings | 'activeProfile'>> {
+  return (await refreshLeaguesDetailed(store, fetcher, options)).changed
+}
+
+/** refreshLeagues plus per-game fetch success, so the settings Refresh button
+ *  can say it failed instead of quietly re-showing the stored list. */
+export async function refreshLeaguesDetailed(
+  store: Store<AppSettings>,
+  fetcher: LeagueFetcher = fetchLeagueList,
+  options: { force?: boolean } = {},
+): Promise<LeagueRefreshResult> {
   const COOLDOWN_MS = 60 * 60 * 1000
   const lastFetched = store.get('leaguesFetchedAt') ?? 0
-  if (!options.force && Date.now() - lastFetched < COOLDOWN_MS) return []
+  if (!options.force && Date.now() - lastFetched < COOLDOWN_MS) return { changed: [], fetched: null }
 
   const changed: Array<keyof AppSettings | 'activeProfile'> = []
 
@@ -144,12 +191,20 @@ export async function refreshLeagues(
     fallback: readonly string[],
     version: 1 | 2,
   ): void => {
-    const list = fetched ?? fallback.slice()
     const prevList = store.get(listKey) ?? []
+    // A failed fetch keeps the list the last good fetch stored; the bundled
+    // fallback only seeds a store that has never had one. The bundle is as old
+    // as the installed build, so on league-launch day it still names the league
+    // that just ended.
+    const list = fetched ?? (prevList.length > 0 ? prevList : fallback.slice())
     if (JSON.stringify(prevList) !== JSON.stringify(list)) {
       store.set(listKey, list)
       changed.push(listKey)
     }
+    // Only a live list is evidence that a league has rotated out. Migrating
+    // against the stale fallback moved profiles already on the new league back
+    // onto the previous one.
+    if (!fetched) return
     const profileChanges = migrateProfileLeagues(store, version, list)
     for (const change of profileChanges) {
       if (!changed.includes(change.key)) changed.push(change.key)
@@ -161,5 +216,5 @@ export async function refreshLeagues(
 
   if (poe1 || poe2) store.set('leaguesFetchedAt', Date.now())
 
-  return changed
+  return { changed, fetched: { poe1: poe1 !== null, poe2: poe2 !== null } }
 }

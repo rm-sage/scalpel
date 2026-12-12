@@ -1,0 +1,269 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mock = vi.hoisted(() => ({
+  mouse: {} as Record<string, (event: { x: number; y: number }) => void>,
+  ipc: {} as Record<string, (...args: any[]) => void>,
+  ignore: vi.fn(),
+  activate: vi.fn(),
+  focus: vi.fn(),
+  unmap: vi.fn(),
+  allowed: true,
+  panelFocus: vi.fn(),
+  pointer: { x: 150, y: 150 },
+  secondary: null as any,
+  dismiss: vi.fn(() => true),
+  compositorFocus: true,
+  overlayFocused: true,
+}))
+vi.mock('electron', () => ({
+  BrowserWindow: class {
+    static fromWebContents(sender: { id: number }) {
+      return sender.id === 2 ? mock.secondary : window
+    }
+    setIgnoreMouseEvents = mock.ignore
+    webContents = { send: vi.fn(), id: 1 }
+    on = vi.fn()
+    loadFile = vi.fn()
+    setAlwaysOnTop = vi.fn()
+    setOpacity = vi.fn()
+    setSkipTaskbar = vi.fn()
+    hide = mock.unmap
+    showInactive = vi.fn()
+    isVisible = () => true
+    isDestroyed = () => false
+    isFocused = () => mock.overlayFocused
+  },
+  ipcMain: {
+    on: (name: string, cb: any) => {
+      mock.ipc[name] = cb
+    },
+    handle: vi.fn(),
+  },
+  screen: { getDisplayNearestPoint: () => ({ scaleFactor: 1 }), getPrimaryDisplay: () => ({ scaleFactor: 1 }) },
+  webContents: {},
+}))
+vi.mock('@scalpel/platform', () => {
+  const targetBounds = { x: 0, y: 0, width: 1000, height: 800 }
+  const instance = {
+    traits: {
+      get compositorFocus() {
+        return mock.compositorFocus
+      },
+    },
+    input: {
+      on: (name: string, cb: any) => {
+        mock.mouse[name] = cb
+      },
+    },
+    cursor: { trackerPoint: () => mock.pointer },
+    windowTracker: {
+      targetHasFocus: true,
+      targetBounds,
+      events: { on: vi.fn() },
+      activateOverlay: mock.activate,
+      focusTarget: mock.focus,
+      focusOverlay: mock.panelFocus,
+      inputAllowed: () => mock.allowed,
+      gameBounds: () => targetBounds,
+      overlayWindowOptions: () => ({}),
+      adoptOverlay: vi.fn(),
+      attach: vi.fn(),
+    },
+  }
+  return { platform: () => instance }
+})
+vi.mock('./diagnostics', () => ({
+  guardNativeListener: (_: string, cb: any) => cb,
+  registerDiagnosticProvider: vi.fn(),
+}))
+vi.mock('./client-log', () => ({ startClientLogWatcher: vi.fn() }))
+vi.mock('./game-state', () => ({ getPoeVersion: () => 2, setPoeVersion: vi.fn() }))
+vi.mock('./tier-data', () => ({ loadTierData: async () => {}, refreshTierData: async () => {} }))
+vi.mock('./premium-mods', () => ({ loadPremiumMods: async () => {}, refreshPremiumMods: async () => {} }))
+vi.mock('./trade/endgame-filter-support', () => ({
+  loadEndgameFilterSupport: async () => {},
+  refreshEndgameFilterSupport: async () => {},
+}))
+vi.mock('./windowing', () => ({
+  hideOverlaysOnGameClick: mock.dismiss,
+  closeAllOverlaysOnPoeExit: vi.fn(),
+  isAnyScalpelWindowFocused: () => false,
+  isInsideAnySecondaryOverlay: () => false,
+}))
+vi.mock('./whiteboard', () => ({ getWhiteboardOverlay: () => null }))
+
+import { createOverlayWindow, hideOverlay, showOverlay, setCloseOnClickOutside } from './overlay'
+import { desktop } from './desktop'
+let window: ReturnType<typeof createOverlayWindow>
+
+describe('Hyprland manual dialog focus', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mock.allowed = true
+    window = createOverlayWindow(2)
+    setCloseOnClickOutside(false)
+    showOverlay()
+    mock.ipc['report-panel-rect']({ sender: { id: 1 } }, { left: 100, top: 100, width: 200, height: 200 })
+  })
+  afterEach(() => {
+    hideOverlay()
+    vi.clearAllTimers()
+    vi.useRealTimers()
+    vi.clearAllMocks()
+  })
+  it('explicitly requests focus on open without waiting for mouse movement', () => {
+    expect(mock.activate).toHaveBeenCalledOnce()
+    expect(mock.ignore).toHaveBeenLastCalledWith(false)
+  })
+
+  it('dismisses temporary annotations on a game click, but not outside the game context', () => {
+    hideOverlay()
+    mock.pointer = { x: 900, y: 700 }
+    mock.mouse.mousedown(mock.pointer)
+    expect(mock.dismiss).toHaveBeenCalledOnce()
+    mock.allowed = false
+    mock.mouse.mousedown(mock.pointer)
+    expect(mock.dismiss).toHaveBeenCalledOnce()
+    mock.pointer = { x: 150, y: 150 }
+  })
+  it('does not release focus when moving outside or dragging past stale panel bounds', async () => {
+    mock.mouse.mousemove({ x: 150, y: 150 })
+    mock.mouse.mousedown({ x: 150, y: 150 })
+    mock.mouse.mousemove({ x: 900, y: 700 })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(mock.focus).not.toHaveBeenCalled()
+    expect(mock.ignore).toHaveBeenLastCalledWith(false)
+  })
+  it('dismisses on outside click even when the legacy preference is disabled', () => {
+    mock.mouse.mousedown({ x: 900, y: 700 })
+    expect(mock.focus).toHaveBeenCalledOnce()
+    expect(mock.focus.mock.invocationCallOrder[0]).toBeLessThan(mock.ignore.mock.invocationCallOrder.at(-1)!)
+    expect(mock.ignore).toHaveBeenLastCalledWith(true)
+  })
+  it('keeps input while dropdowns unlock and panel reports are refreshed', () => {
+    mock.ipc['unlock-interactive']()
+    mock.ipc['clear-panel-rect']({ sender: { id: 1 } })
+    expect(mock.ignore).toHaveBeenLastCalledWith(false)
+    expect(mock.focus).not.toHaveBeenCalled()
+  })
+  it('does not react to clicks in an unrelated workspace', () => {
+    mock.allowed = false
+    mock.mouse.mousedown({ x: 900, y: 700 })
+    expect(mock.focus).not.toHaveBeenCalled()
+  })
+  it('does not reactivate a dismissed panel before its renderer clears the old rects', () => {
+    hideOverlay()
+    expect(mock.unmap).toHaveBeenCalledOnce()
+    expect(window.isVisible()).toBe(false)
+    mock.activate.mockClear()
+    mock.mouse.mousemove({ x: 150, y: 150 })
+    expect(mock.activate).not.toHaveBeenCalled()
+    expect(mock.ignore).toHaveBeenLastCalledWith(true)
+  })
+  it('maps the dialog again after a deliberate dismissal', () => {
+    hideOverlay()
+    showOverlay()
+    expect(window.isVisible()).toBe(true)
+    expect(mock.activate).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('Hyprland annotation interaction', () => {
+  it('focuses a secondary panel on hover and returns focus to the game on exit', async () => {
+    vi.useFakeTimers()
+    mock.allowed = true
+    mock.secondary = { isDestroyed: () => false, isVisible: () => true, setIgnoreMouseEvents: vi.fn() }
+    mock.panelFocus.mockClear()
+    mock.focus.mockClear()
+    mock.ipc['report-panel-rect']({ sender: { id: 2 } }, { left: 100, top: 100, width: 200, height: 200 })
+    mock.pointer = { x: 150, y: 150 }
+    await vi.advanceTimersByTimeAsync(100)
+    mock.mouse.mousemove({ x: 2500, y: 2500 })
+    expect(mock.panelFocus).toHaveBeenCalledWith(mock.secondary)
+    expect(mock.secondary.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false)
+    await vi.advanceTimersByTimeAsync(40)
+    mock.pointer = { x: 900, y: 700 }
+    mock.mouse.mousemove({ x: 150, y: 150 })
+    await vi.advanceTimersByTimeAsync(60)
+    expect(mock.secondary.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true)
+    expect(mock.focus).toHaveBeenCalledOnce()
+    mock.ipc['clear-panel-rect']({ sender: { id: 2 } })
+    vi.useRealTimers()
+  })
+  it('keeps a radial dialog focused when an annotation hover-exit timer fires', async () => {
+    vi.useFakeTimers()
+    mock.allowed = true
+    mock.secondary = { isDestroyed: () => false, isVisible: () => true, setIgnoreMouseEvents: vi.fn() }
+    mock.ipc['report-panel-rect']({ sender: { id: 2 } }, { left: 100, top: 100, width: 200, height: 200 })
+    mock.pointer = { x: 150, y: 150 }
+    await vi.advanceTimersByTimeAsync(200)
+    mock.mouse.mousemove(mock.pointer)
+    await vi.advanceTimersByTimeAsync(40)
+    mock.pointer = { x: 900, y: 700 }
+    mock.mouse.mousemove(mock.pointer)
+    const dialog = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isFocused: () => false,
+      setIgnoreMouseEvents: vi.fn(),
+    } as unknown as Electron.BrowserWindow
+    desktop.applyInteraction(dialog, 'dialog')
+    mock.focus.mockClear()
+    await vi.advanceTimersByTimeAsync(60)
+    expect(mock.focus).not.toHaveBeenCalled()
+    expect(mock.secondary.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true)
+    desktop.releaseOverlay(dialog)
+    mock.ipc['clear-panel-rect']({ sender: { id: 2 } })
+    vi.useRealTimers()
+  })
+})
+
+describe('X11 overlay focus release', () => {
+  beforeEach(() => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    vi.useFakeTimers()
+    mock.compositorFocus = false
+    mock.overlayFocused = true
+    mock.allowed = true
+    mock.secondary = null
+    mock.ipc['clear-panel-rect']({ sender: { id: 2 } })
+    window = createOverlayWindow(2)
+    setCloseOnClickOutside(false)
+    showOverlay()
+    mock.ipc['report-panel-rect']({ sender: { id: 1 } }, { left: 100, top: 100, width: 200, height: 200 })
+    mock.mouse.mousemove({ x: 150, y: 150 })
+    vi.clearAllMocks()
+  })
+  afterEach(() => {
+    hideOverlay()
+    vi.clearAllTimers()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    mock.compositorFocus = true
+  })
+  it('hands focus back to the game on an outside click before the hover exit fires', async () => {
+    mock.mouse.mousedown({ x: 900, y: 700 })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(mock.focus).toHaveBeenCalledOnce()
+  })
+  it('hands focus back to the game when a dropdown closes outside the panel', async () => {
+    mock.ipc['lock-interactive']()
+    mock.mouse.mousemove({ x: 900, y: 700 })
+    await vi.advanceTimersByTimeAsync(100)
+    mock.ipc['unlock-interactive']()
+    expect(mock.focus).toHaveBeenCalledOnce()
+  })
+  it('leaves focus alone when another application took it from the overlay', async () => {
+    mock.ipc['lock-interactive']()
+    mock.mouse.mousemove({ x: 900, y: 700 })
+    await vi.advanceTimersByTimeAsync(100)
+    mock.overlayFocused = false
+    mock.ipc['unlock-interactive']()
+    expect(mock.focus).not.toHaveBeenCalled()
+  })
+  it('requests game focus once when an outside click closes the panel', () => {
+    setCloseOnClickOutside(true)
+    mock.mouse.mousedown({ x: 900, y: 700 })
+    expect(mock.focus).toHaveBeenCalledOnce()
+  })
+})

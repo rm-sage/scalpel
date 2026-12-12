@@ -1,7 +1,8 @@
-import { clipboard, screen, shell } from 'electron'
-import { OverlayController } from 'electron-overlay-window'
+import { desktop } from './desktop'
+import { screen, shell } from 'electron'
+import { platform } from '@scalpel/platform'
 import type Store from 'electron-store'
-import { craftOfExileUrl } from '@shared/external-link'
+import { craftOfExileUrl as craftOfExileRawUrl } from '@shared/external-link'
 import { isTownOrHideout } from '@shared/is-town-or-hideout'
 import { IPC_CHANNELS } from '@shared/contracts/ipc'
 import type { AppSettings, OverlayData, PoeItem } from '@shared/types'
@@ -16,13 +17,18 @@ import {
   findStrandBreakpoints,
 } from './filter/matcher'
 import { getCurrentFilter } from './filter-state'
+// Fork: reuse upstream's price-check Craft of Exile importer (#688) for the hotkey. The fork
+// moved it from the renderer's price-check feature into @shared so main can import it too.
+import { craftOfExileUrl } from '@shared/craft-of-exile/craft-of-exile'
 import { getPoeVersion } from './game-state'
 import { sendCtrlCToPoE } from './hotkeys'
 import { focusGameWindow, getOverlayWindow, showOverlay } from './overlay'
 import { advancedCopyTracker } from './trade/advanced-copy'
-import { readItemFromClipboard } from './trade/clipboard'
+import { parseItemText } from './trade/clipboard'
+import { defensesFromPoeItem, itemInfoFromPoeItem } from './trade/item-info'
 import { buildUnidCandidates, lookupItemPrice, lookupPrice, lookupPriceForItem, refreshPrices } from './trade/prices'
 import { ensureStatsLoaded, matchItemMods } from './trade/trade'
+import { applyTimelessSearch } from './trade/stat-matcher/producers/timeless'
 import { beginSession, decisionsForSession } from './learning'
 
 // ---- Shared evaluation helper ----------------------------------------------
@@ -155,88 +161,15 @@ export async function preloadPriceCheck(item: PoeItem, store: Store<AppSettings>
   const unidCandidates = item.rarity === 'Unique' && !item.identified ? buildUnidCandidates(item.baseType) : []
 
   await ensureStatsLoaded()
-  const statFilters = matchItemMods(
+  const matched = matchItemMods(
     item.explicits,
     item.implicits,
-    {
-      armour: item.armour,
-      evasion: item.evasion,
-      energyShield: item.energyShield,
-      ward: item.ward,
-      block: item.block,
-    },
-    {
-      sockets: item.sockets,
-      linkedSockets: item.linkedSockets,
-      quality: item.quality,
-      itemLevel: item.itemLevel,
-      baseType: item.baseType,
-      rarity: item.rarity,
-      itemClass: item.itemClass,
-      name: item.name,
-      gemLevel: item.gemLevel,
-      corrupted: item.corrupted,
-      mirrored: item.mirrored,
-      sanctified: item.sanctified,
-      identified: item.identified,
-      influence: item.influence,
-      mapTier: item.mapTier,
-      mapQuantity: item.mapQuantity,
-      mapRarity: item.mapRarity,
-      mapPackSize: item.mapPackSize,
-      mapMoreScarabs: item.mapMoreScarabs,
-      mapMoreCurrency: item.mapMoreCurrency,
-      mapMoreMaps: item.mapMoreMaps,
-      mapMoreDivCards: item.mapMoreDivCards,
-      mapRevives: item.mapRevives,
-      mapDropChance: item.mapDropChance,
-      mapGold: item.mapGold,
-      mapMagicMonsters: item.mapMagicMonsters,
-      mapRareMonsters: item.mapRareMonsters,
-      enchants: item.enchants,
-      runes: item.runes,
-      imbues: item.imbues,
-      grantedSkills: item.grantedSkills,
-      memoryStrands: item.memoryStrands,
-      intangibility: item.intangibility,
-      physDamageMin: item.physDamageMin,
-      physDamageMax: item.physDamageMax,
-      eleDamageAvg: item.eleDamageAvg,
-      chaosDamageAvg: item.chaosDamageAvg,
-      attacksPerSecond: item.attacksPerSecond,
-      critChance: item.critChance,
-      heistJobs: item.heistJobs,
-      heistTarget: item.heistTarget,
-      monsterLevel: item.monsterLevel,
-      wingsRevealed: item.wingsRevealed,
-      wingsTotal: item.wingsTotal,
-      mapReward: item.mapReward,
-      transfigured: item.transfigured,
-      synthesised: item.synthesised,
-      vestigial: item.vestigial,
-      foulborn: item.foulborn,
-      zanaMemory: item.zanaMemory,
-      logbookFactions: item.logbookFactions,
-      logbookBosses: item.logbookBosses,
-      atzoatlRooms: item.atzoatlRooms,
-      atzoatlOpenCount: item.atzoatlOpenCount,
-      storedExperience: item.storedExperience,
-      ultimatumChallenge: item.ultimatumChallenge,
-      ultimatumRewardText: item.ultimatumRewardText,
-      ultimatumRequired: item.ultimatumRequired,
-      isSynthetic: item.isSynthetic,
-      unidentifiedTier: item.unidentifiedItemTier,
-      chartZone: item.chartZone,
-      chartShape: item.chartShape,
-      scryingArea: item.scryingArea,
-      mercenaryBuild: item.mercenaryBuild,
-      mercenaryLevel: item.mercenaryLevel,
-      mercenarySkills: item.mercenarySkills,
-      requiredLevel: item.requiredLevel,
-    },
+    defensesFromPoeItem(item),
+    itemInfoFromPoeItem(item),
     item.advancedMods,
     store.get('priceCheckDefaultPercent') ?? 90,
   )
+  const statFilters = applyTimelessSearch(matched, store.get('tradeTimelessSearch') ?? 'seed')
 
   const sessionId = beginSession(item)
   const learnedDecisions = decisionsForSession(statFilters, item)
@@ -264,20 +197,11 @@ let consecutiveClipboardFailures = 0
 /** Poll the clipboard for a parseable item, giving PoE `tries` x 50ms to land it. */
 async function pollClipboardForItem(tries: number): Promise<PoeItem | null> {
   for (let i = 0; i < tries; i++) {
-    const item = readItemFromClipboard()
+    const item = parseItemText(platform().clipboard.readText())
     if (item) return item
     await new Promise((r) => setTimeout(r, 50))
   }
   return null
-}
-
-/** A successful clipboard capture: the parsed item plus the verbatim clipboard
- *  text it was parsed from. The raw text is retained for callers that forward the
- *  exact game item elsewhere (e.g. Craft of Exile's ?eimport=), which a
- *  re-serialization of the parsed PoeItem couldn't reproduce. */
-interface CapturedItem {
-  item: PoeItem
-  rawText: string
 }
 
 /**
@@ -296,12 +220,8 @@ interface CapturedItem {
 async function captureItemFromClipboard(
   isElevated: () => boolean,
   opts?: { showOverlay?: boolean },
-): Promise<CapturedItem | null> {
+): Promise<PoeItem | null> {
   const showOverlayFlag = opts?.showOverlay ?? true
-  // Declared out here because it is *returned* after the borrow ends: the raw text
-  // can only be read while the clipboard is borrowed, but the borrow is handed back
-  // in the try's `finally` below (#562) and the return is past that.
-  let rawText = ''
   const restoreClip = snapshotClipboard()
 
   let item: PoeItem | null = null
@@ -312,44 +232,30 @@ async function captureItemFromClipboard(
   try {
     // Hotkeys are also valid while a gameplay overlay owns focus. Hand input
     // back to PoE before copying so that path is as immediate as game focus.
-    if (!OverlayController.targetHasFocus) focusGameWindow()
+    if (!platform().windowTracker.targetHasFocus) focusGameWindow()
     const withAlt = advancedCopyTracker.needsAlt()
-    clipboard.clear()
+    platform().clipboard.clear()
     await sendCtrlCToPoE({ withAlt })
 
     item = await pollClipboardForItem(3)
 
     // Fallback for windowed mode
     if (!item) {
-      clipboard.clear()
+      platform().clipboard.clear()
       focusGameWindow()
       await new Promise((r) => setTimeout(r, 50))
       await sendCtrlCToPoE({ withAlt })
       item = await pollClipboardForItem(10)
     }
 
-    // Snapshot the verbatim item text while the borrowed clipboard still holds the copy
-    // that produced `item`. This is the last point it can be read: the `finally` below
-    // hands the user's own contents back (#562). Craft of Exile's ?eimport= needs PoE's
-    // exact wire text, which re-serializing the parsed PoeItem couldn't reproduce.
-    if (item) rawText = clipboard.readText()
-
     // A modded item that came back without advanced-mod headers means this client
     // still wants Alt held to emit the advanced description. Confirm with a second
     // copy before latching -- see advanced-copy.ts. Costs nothing once both games
     // honour a plain Ctrl+C (#560), since the probe never fires.
     if (item && advancedCopyTracker.shouldProbe(item)) {
-      clipboard.clear()
+      platform().clipboard.clear()
       await sendCtrlCToPoE({ withAlt: true })
-      // Only adopt the Alt copy -- and re-snapshot rawText from it -- when the probe
-      // actually wins. An inconclusive probe keeps the plain `item`, and by then the
-      // clipboard holds the Alt copy or (if it never landed) nothing at all, either of
-      // which would pair `item` with text it wasn't parsed from.
-      const probed = advancedCopyTracker.recordProbe(await pollClipboardForItem(3))
-      if (probed) {
-        item = probed
-        rawText = clipboard.readText()
-      }
+      item = advancedCopyTracker.recordProbe(await pollClipboardForItem(3)) ?? item
     }
   } finally {
     restoreClip()
@@ -366,7 +272,7 @@ async function captureItemFromClipboard(
   }
 
   consecutiveClipboardFailures = 0
-  return { item, rawText }
+  return item
 }
 
 /**
@@ -404,9 +310,8 @@ export async function runMainHotkeyFlow(
     }
   }
 
-  const captured = await captureItemFromClipboard(isElevated, { showOverlay: showOverlayFlag })
-  if (!captured) return null
-  const { item } = captured
+  const item = await captureItemFromClipboard(isElevated, { showOverlay: showOverlayFlag })
+  if (!item) return null
 
   if (dispatchFlag) {
     evaluateAndSend(item)
@@ -422,7 +327,7 @@ export function createHotkeyHandler(store: Store<AppSettings>, isElevated: () =>
     hotkeyProcessing = true
 
     try {
-      lastCursorX = screen.getCursorScreenPoint().x
+      lastCursorX = desktop.getCursorScreenPoint()?.x ?? lastCursorX
 
       // Flag the next overlay-data as "came from the filter hotkey" so the renderer
       // forces the item view, even when the user was on pricecheck/audit with the
@@ -452,12 +357,12 @@ export function createPriceCheckHandler(store: Store<AppSettings>, isElevated: (
     hotkeyProcessing = true
 
     try {
-      lastCursorX = screen.getCursorScreenPoint().x
+      lastCursorX = desktop.getCursorScreenPoint()?.x ?? lastCursorX
 
-      const captured = await captureItemFromClipboard(isElevated)
-      if (!captured) return
+      const item = await captureItemFromClipboard(isElevated)
+      if (!item) return
 
-      await runPriceCheck(captured.item, store)
+      await runPriceCheck(item, store)
     } catch (err) {
       console.error('[hotkey] Error during price check processing:', err)
     } finally {
@@ -466,21 +371,16 @@ export function createPriceCheckHandler(store: Store<AppSettings>, isElevated: (
   }
 }
 
-/** Open the hovered item in Craft of Exile. Copies the item the same way a
- *  price-check does, so rawText is PoE's advanced-mod format -- exactly what CoE's
- *  importer requires (it rejects a copy without the `{ ... Modifier }` headers).
- *  Since #560 that is a plain Ctrl+C, which both games now answer with the advanced
- *  description; on a client that still needs Alt held, advancedCopyTracker's probe in
- *  captureItemFromClipboard re-copies with Alt and rawText is re-snapshotted from that
- *  copy. Then opens craftofexile.com with the text pre-imported (?eimport=) and the
- *  calculator's game set from the active PoE version. Mirrors Exiled Exchange 2 /
- *  Awakened PoE Trade's "Open Craft of Exile" action. When nothing is hovered,
- *  captureItemFromClipboard surfaces the standard no-item hint and we open nothing.
- *
- *  No focus/game gate here any more: #496 removed ensureCorrectGameForHotkey and made
- *  hotkeys.ts's hotkeyContextIsActive() the single authority, which every app-macro
- *  dispatch -- this handler's only entry point, via setAppMacroHandler -- passes
- *  through. `_store` is kept only for signature symmetry with the sibling factories. */
+/** Fork-only: open the hovered item in Craft of Exile from one hotkey, without going
+ *  through the price checker. Copies the item exactly as a price check does, then
+ *  builds the import link with upstream's price-check importer (#688), which validates
+ *  the item and rewrites PoE1 Two-Stone Rings into CoE's native format. For items that
+ *  importer turns down (item classes outside its list, uniques, ...) it falls back to
+ *  importing the raw copied text, so the hotkey always opens something and CoE gets to
+ *  decide. Mirrors Awakened PoE Trade / Exiled Exchange 2's "Open Craft of Exile".
+ *  When nothing is hovered, captureItemFromClipboard surfaces the standard no-item hint
+ *  and nothing opens. Focus gating is hotkeys.ts's hotkeyContextIsActive(), which every
+ *  app-macro dispatch passes through. `_store` is kept for symmetry with the siblings. */
 export function createOpenCraftOfExileHandler(
   _store: Store<AppSettings>,
   isElevated: () => boolean,
@@ -490,14 +390,19 @@ export function createOpenCraftOfExileHandler(
     hotkeyProcessing = true
 
     try {
-      lastCursorX = screen.getCursorScreenPoint().x
+      lastCursorX = desktop.getCursorScreenPoint()?.x ?? lastCursorX
 
-      const captured = await captureItemFromClipboard(isElevated)
-      if (!captured) return
+      const item = await captureItemFromClipboard(isElevated)
+      if (!item) return
 
+      const game = getPoeVersion()
+      const url =
+        craftOfExileUrl(item, game) ??
+        (item.originalItemText ? craftOfExileRawUrl(item.originalItemText, game) : undefined)
+      if (!url) return
       // Awaited so a browser-launch rejection is logged by the catch below rather
       // than escaping as an unhandled promise rejection.
-      await shell.openExternal(craftOfExileUrl(captured.rawText, getPoeVersion()))
+      await shell.openExternal(url)
     } catch (err) {
       console.error('[hotkey] Error opening Craft of Exile:', err)
     } finally {

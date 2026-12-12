@@ -16,9 +16,110 @@ import { _setIndexedEndgameKeysForTests } from './endgame-filter-support'
 import { _setStatEntriesForTests, ITEM_CLASS_TO_CATEGORY, matchItemMods, matchModToStat } from './stat-matcher'
 import { resolveTierDefault } from './stat-matcher/producers/explicits'
 import { isPremiumMod, _resetPremiumMatchCacheForTests } from './stat-matcher/producers/premium'
+import { applyTimelessSearch } from './stat-matcher/producers/timeless'
 import bundledPremiumMods from '@shared/data/items/premium-mods.json'
 import type { PremiumModsData } from '@shared/data/items/premium-mods-types'
 import tabletMods from '@shared/data/trade/tablet-mods.json'
+
+describe('Whispering Ice exposure (issue #627)', () => {
+  const exposureStat = {
+    id: 'explicit.stat_533542952',
+    text: 'Inflict Elemental Exposure on Hit',
+    type: 'explicit',
+  }
+
+  let prevVersion: ReturnType<typeof getPoeVersion>
+  beforeEach(() => {
+    prevVersion = getPoeVersion()
+    setPoeVersion(2)
+  })
+  afterEach(() => {
+    _setStatEntriesForTests([])
+    setPoeVersion(prevVersion)
+  })
+
+  it('preserves the exposure roll from the full advanced clipboard item', async () => {
+    const { parseItemText } = await import('./clipboard')
+    _setStatEntriesForTests([exposureStat])
+    const item = parseItemText(`Item Class: Staves
+Rarity: Unique
+The Whispering Ice
+Permafrost Staff
+--------
+Requires: Level 75, 114 (unmet) Int
+--------
+Sockets: S
+--------
+Item Level: 80
+--------
+Grants Skill: Level 17 Heart of Ice
+Grants Skill: Level 18 Icestorm
+--------
+{ Unique Modifier — Elemental, Cold, Caster, Gem }
++5(5-7) to Level of all Cold Spell Skills
+{ Unique Modifier — Caster, Speed }
+10(20-10)% reduced Cast Speed
+{ Unique Modifier — Attribute }
+5(5-10)% increased Intelligence
+{ Unique Modifier — Damage, Caster }
+2% increased Spell Damage per 10 Intelligence
+{ Unique Modifier }
+Inflict Elemental Exposure on Hit, lowering Total Elemental Resistances by 56(50-60)%
+--------
+"From what beast you derived, we can only fathom.
+Aye, you of living ice, rotting gill, and untold nightmare!
+We Brinerot return ye to the sea."
+- Weylam Roth
+--------
+Note: ~b/o 10 exalted`)
+    expect(item).not.toBeNull()
+    const filters = matchItemMods(item!.explicits, item!.implicits, undefined, item!, item!.advancedMods)
+    expect(filters.find((f) => f.id === exposureStat.id)).toMatchObject({
+      text: 'Inflict Elemental Exposure on Hit, lowering Total Elemental Resistances by 56%',
+      value: 56,
+      min: 50,
+      max: null,
+      modRange: { min: 50, max: 60 },
+    })
+    expect(filters.some((f) => f.id === 'pseudo.pseudo_total_elemental_resistance')).toBe(false)
+  })
+
+  it('matches basic copies without requiring advanced roll annotations', () => {
+    _setStatEntriesForTests([exposureStat])
+    expect(
+      matchModToStat('Inflict Elemental Exposure on Hit, lowering Total Elemental Resistances by 60%'),
+    ).toMatchObject({ statId: exposureStat.id, value: 60 })
+    expect(matchModToStat(exposureStat.text)).toMatchObject({ statId: exposureStat.id, value: null })
+  })
+
+  it('does not match conditional exposure or a different modifier type', () => {
+    _setStatEntriesForTests([exposureStat])
+    expect(
+      matchModToStat('Inflict Elemental Exposure on Hit, lowering Total Elemental Resistances by 56% while raised'),
+    ).toBeNull()
+    expect(
+      matchModToStat(
+        'Inflict Elemental Exposure on Hit, lowering Total Elemental Resistances by 56%',
+        false,
+        'implicit',
+      ),
+    ).toBeNull()
+  })
+
+  it('prefers a full numeric stat when the catalog publishes one', () => {
+    _setStatEntriesForTests([
+      exposureStat,
+      {
+        id: 'explicit.test_numeric_exposure',
+        text: 'Inflict Elemental Exposure on Hit, lowering Total Elemental Resistances by #%',
+        type: 'explicit',
+      },
+    ])
+    expect(
+      matchModToStat('Inflict Elemental Exposure on Hit, lowering Total Elemental Resistances by 56%'),
+    ).toMatchObject({ statId: 'explicit.test_numeric_exposure', value: 56 })
+  })
+})
 
 // Helper to build a minimal itemInfo object
 function makeItemInfo(overrides: Record<string, unknown> = {}) {
@@ -281,6 +382,22 @@ describe('matchItemMods', () => {
       // Damage = totalDps / aps relationship
       const totalDpsChip = filters.find((f) => f.id === 'weapon.dps')!
       expect(damageChip.value).toBe((totalDpsChip.value as number) / 1.5)
+    })
+
+    it.each([
+      [2, true, 'Critical Hit Chance: 7.5%'],
+      [1, false, 'Critical Strike Chance: 7.5%'],
+    ] as const)('PoE%i crit chance chip defaults enabled=%s', (version, enabled, text) => {
+      const prev = getPoeVersion()
+      setPoeVersion(version)
+      try {
+        const filters = matchItemMods([], [], undefined, makeItemInfo({ critChance: 7.5 }))
+        const crit = filters.find((f) => f.id === 'weapon.crit')!
+        expect(crit.enabled).toBe(enabled)
+        expect(crit.text).toBe(text)
+      } finally {
+        setPoeVersion(prev)
+      }
     })
 
     it('emits Damage chip even when attacksPerSecond is undefined', () => {
@@ -1248,6 +1365,36 @@ describe('matchItemMods', () => {
       const moreScarabs = filters.find((f) => f.id === 'pseudo.pseudo_map_more_scarab_drops')!
       expect(moreScarabs.value).toBe(20)
       expect(moreScarabs.enabled).toBe(true)
+      // #668: 3.30 renamed the drop to Threads; the chip names what the map prints.
+      expect(moreScarabs.text).toBe('More Threads: +20%')
+    })
+
+    // 3.30: map mods roll "Atlas Drops" (trade key map_bonus). The Item Quantity
+    // line that remains is the quality bonus alone, so it stops being the chip
+    // that prices the map.
+    it('prices a 3.30 map on Atlas Drops and leaves quality-only Quantity opt-in', () => {
+      const filters = matchItemMods(
+        [],
+        [],
+        undefined,
+        makeItemInfo({
+          itemClass: 'Maps',
+          rarity: 'Rare',
+          sockets: '',
+          mapQuantity: 20,
+          mapDropChance: 65,
+        }),
+      )
+      const atlasDrops = filters.find((f) => f.id === 'map.map_bonus')!
+      expect(atlasDrops.text).toBe('Atlas Drops: +65%')
+      expect(atlasDrops.value).toBe(65)
+      expect(atlasDrops.min).toBe(58) // floor(65 * 0.9)
+      expect(atlasDrops.enabled).toBe(true)
+      expect(atlasDrops.type).toBe('map')
+
+      const quantityChip = filters.find((f) => f.id === 'map.map_iiq')!
+      expect(quantityChip.value).toBe(20)
+      expect(quantityChip.enabled).toBe(false)
     })
 
     it('generates map reward chip', () => {
@@ -1652,7 +1799,7 @@ describe('matchItemMods', () => {
         makeItemInfo({ baseType: 'Timeless Jewel', itemClass: 'Jewels', sockets: '' }),
       )
       const timelessChips = filters.filter((f) => f.type === 'timeless')
-      expect(timelessChips).toHaveLength(2)
+      expect(timelessChips).toHaveLength(3)
 
       const anyLeader = timelessChips.find((f) => f.id === 'timeless-any')!
       expect(anyLeader.text).toBe('2724 Any Leader')
@@ -1664,6 +1811,12 @@ describe('matchItemMods', () => {
         'explicit.pseudo_timeless_jewel_vorana',
         'explicit.pseudo_timeless_jewel_uhtred',
       ])
+
+      const anySeed = timelessChips.find((f) => f.id === 'timeless-any-seed')!
+      expect(anySeed.text).toBe('Any Seed Medved')
+      expect([anySeed.min, anySeed.max]).toEqual([null, null])
+      expect(anySeed.enabled).toBe(false)
+      expect(anySeed.timelessLeaders).toEqual(['explicit.pseudo_timeless_jewel_medved'])
 
       const specificLeader = timelessChips.find((f) => f.id === 'explicit.pseudo_timeless_jewel_medved')!
       expect(specificLeader.text).toBe('2724 Medved')
@@ -1678,7 +1831,7 @@ describe('matchItemMods', () => {
         makeItemInfo({ baseType: 'Timeless Jewel', itemClass: 'Jewels', sockets: '' }),
       )
       const timelessChips = filters.filter((f) => f.type === 'timeless')
-      expect(timelessChips).toHaveLength(2)
+      expect(timelessChips).toHaveLength(3)
 
       const anyLeader = timelessChips.find((f) => f.id === 'timeless-any')!
       expect(anyLeader.text).toBe('7421 Any Leader')
@@ -1686,6 +1839,7 @@ describe('matchItemMods', () => {
         'explicit.pseudo_timeless_jewel_doryani',
         'explicit.pseudo_timeless_jewel_xibaqua',
         'explicit.pseudo_timeless_jewel_ahuana',
+        'explicit.pseudo_timeless_jewel_zerphi',
       ])
     })
 
@@ -1714,7 +1868,7 @@ describe('matchItemMods', () => {
         advancedMods,
       )
       const timelessChips = filters.filter((f) => f.type === 'timeless')
-      expect(timelessChips).toHaveLength(2)
+      expect(timelessChips).toHaveLength(3)
 
       const anyLeader = timelessChips.find((f) => f.id === 'timeless-any')!
       expect(anyLeader.text).toBe('5972 Any Leader')
@@ -1722,6 +1876,56 @@ describe('matchItemMods', () => {
         'explicit.pseudo_timeless_jewel_dominus',
         'explicit.pseudo_timeless_jewel_avarius',
         'explicit.pseudo_timeless_jewel_maxarius',
+        'explicit.pseudo_timeless_jewel_venarius',
+      ])
+    })
+
+    it('generates Brutal Restraint chips from plain text ("in the akhara of")', () => {
+      const filters = matchItemMods(
+        ['Denoted service of 3769 dekhara in the akhara of Nasima', 'Passives in radius are Conquered by the Maraketh'],
+        [],
+        undefined,
+        makeItemInfo({ baseType: 'Timeless Jewel', itemClass: 'Jewels', sockets: '' }),
+      )
+      const anyLeader = filters.find((f) => f.id === 'timeless-any')!
+      expect(anyLeader.text).toBe('3769 Any Leader')
+      expect(anyLeader.timelessLeaders).toEqual([
+        'explicit.pseudo_timeless_jewel_nasima',
+        'explicit.pseudo_timeless_jewel_asenath',
+        'explicit.pseudo_timeless_jewel_balbala',
+        'explicit.pseudo_timeless_jewel_deshret',
+      ])
+      expect(filters.find((f) => f.id === 'explicit.pseudo_timeless_jewel_nasima')?.text).toBe('3769 Nasima')
+    })
+
+    it('ignores the advanced leader hint and only emits known trade ids', () => {
+      const advancedMods: AdvancedMod[] = [
+        {
+          type: 'prefix',
+          name: 'Timeless',
+          tier: 1,
+          tags: [],
+          lines: [
+            'Denoted service of 3769(500-8000) dekhara in the akhara of Nasima(1-4)',
+            'Passives in radius are Conquered by the Maraketh',
+          ],
+          ranges: [{ value: 3769, min: 500, max: 8000 }],
+        },
+      ]
+      const filters = matchItemMods(
+        ['Denoted service of 3769 dekhara in the akhara of Nasima', 'Passives in radius are Conquered by the Maraketh'],
+        [],
+        undefined,
+        makeItemInfo({ baseType: 'Timeless Jewel', itemClass: 'Jewels', sockets: '' }),
+        advancedMods,
+      )
+      const anyLeader = filters.find((f) => f.id === 'timeless-any')!
+      expect(anyLeader.value).toBe(3769)
+      expect(anyLeader.timelessLeaders).toEqual([
+        'explicit.pseudo_timeless_jewel_nasima',
+        'explicit.pseudo_timeless_jewel_asenath',
+        'explicit.pseudo_timeless_jewel_balbala',
+        'explicit.pseudo_timeless_jewel_deshret',
       ])
     })
 
@@ -1738,6 +1942,42 @@ describe('matchItemMods', () => {
       const hasHistoric = explicitChips.some((f) => f.text === 'Historic')
       expect(hasConquered).toBe(false)
       expect(hasHistoric).toBe(false)
+    })
+
+    describe('applyTimelessSearch (tradeTimelessSearch setting)', () => {
+      const timelessChips = (explicit: string) =>
+        matchItemMods(
+          [explicit],
+          [],
+          undefined,
+          makeItemInfo({ baseType: 'Timeless Jewel', itemClass: 'Jewels', sockets: '' }),
+        )
+      const enabledTimeless = (filters: ReturnType<typeof matchItemMods>) =>
+        filters.filter((f) => f.type === 'timeless' && f.enabled).map((f) => f.id)
+      const vanity = "Bathed 7421 tips of fingers and toes in the Precursor's blood by Doryani"
+
+      it.each([
+        ['seed', 'timeless-any'],
+        ['leader', 'timeless-any-seed'],
+        ['both', 'explicit.pseudo_timeless_jewel_doryani'],
+      ] as const)('%s enables only %s', (mode, id) => {
+        expect(enabledTimeless(applyTimelessSearch(timelessChips(vanity), mode))).toEqual([id])
+      })
+
+      it('opens on Any Leader without the setting', () => {
+        expect(enabledTimeless(timelessChips(vanity))).toEqual(['timeless-any'])
+      })
+
+      it('handles single-leader families', () => {
+        const zorath = timelessChips('Binding 1234 souls to phylacteries to sustain Zorath')
+        expect(enabledTimeless(applyTimelessSearch(zorath, 'both'))).toEqual(['explicit.pseudo_timeless_jewel_zorath'])
+        expect(enabledTimeless(applyTimelessSearch(zorath, 'leader'))).toEqual(['timeless-any-seed'])
+      })
+
+      it('returns non-timeless filters untouched', () => {
+        const filters = matchItemMods(['+20 to maximum Life'], [], undefined, makeItemInfo({ itemClass: 'Rings' }))
+        expect(applyTimelessSearch(filters, 'both')).toBe(filters)
+      })
     })
   })
 
@@ -2810,6 +3050,53 @@ describe('matchItemMods', () => {
       expect(azmeri?.id).toBe('explicit.stat_358129101')
     })
 
+    it('routes the plural of Wisps clipboard roll to the boss-pool stat (issue #625)', async () => {
+      const { parseItemText } = await import('./clipboard')
+      _setStatEntriesForTests([])
+      const item = parseItemText(`Item Class: Tablet
+Rarity: Rare
+Void Terraform
+Overseer Tablet
+--------
+Item Level: 80
+--------
+{ Implicit Modifier }
+Empowers the Map Boss of a Map
+10 uses remaining
+--------
+{ Prefix Modifier "Challenger's" (Tier: 1) }
+Monsters have 12(10-15)% increased Effectiveness
+{ Prefix Modifier "Bountiful" (Tier: 1) }
+31(25-35)% increased Gold found in Map
+{ Suffix Modifier "of the Devoted" (Tier: 1) }
+Map contains an additional Shrine
+{ Suffix Modifier "of Wisps" (Tier: 1) }
+Map contains 2(1-2) additional Azmeri Spirits — Unscalable Value
+--------
+Can be used in a personal Map Device to add modifiers to a Map.
+--------
+Corrupted
+--------
+Note: ~b/o 1 divine`)
+      expect(item).not.toBeNull()
+      const filters = matchItemMods(item!.explicits, item!.implicits, undefined, item!, item!.advancedMods)
+      expect(filters.find((f) => f.text === 'Map contains 2 additional Azmeri Spirits')).toMatchObject({
+        id: 'explicit.stat_775597083',
+        value: 2,
+        modTier: 1,
+        modRange: { min: 1, max: 2 },
+      })
+      expect(filters.some((f) => f.id === 'explicit.stat_358129101')).toBe(false)
+      expect(filters.find((f) => f.text === 'Map contains an additional Shrine')?.id).toBe('explicit.stat_1468737867')
+
+      // Simple copies have no suffix name to distinguish the boss pool.
+      const simpleFilters = matchItemMods(item!.explicits, item!.implicits, undefined, item!)
+      expect(simpleFilters.find((f) => f.text === 'Map contains 2 additional Azmeri Spirits')).toMatchObject({
+        id: 'explicit.stat_358129101',
+        value: 2,
+      })
+    })
+
     // Strongbox singular/numeric split (issue #471): the singular "Map contains an
     // additional Strongbox" text is the regular numeric stat's value-1 display on ALL
     // tablet bases (live-probed: 218 Breach + 168 Overseer listings under
@@ -3806,6 +4093,52 @@ describe('matchItemMods', () => {
         makeItemInfo({ rarity: 'Rare', itemClass: 'Helmets' }),
       )
       expect(filters.find((f) => f.id === 'pseudo.pseudo_total_chaos_resistance')).toBeUndefined()
+    })
+
+    // 3.30 reworded every "Nearby Enemies have" stat to "Enemies within N metres
+    // have", on the same ids, which slipped past an exclusion keyed on the two
+    // words being adjacent.
+    it('3.30 "within 6 metres" wording is still excluded from Total Elemental Resistance', () => {
+      _setStatEntriesForTests([
+        {
+          id: 'explicit.stat_3914021960',
+          text: 'Enemies within 6 metres have +#% to Fire Resistance',
+          type: 'explicit',
+        },
+        { id: 'explicit.stat_4220027924', text: '#% to Cold Resistance', type: 'explicit' },
+      ])
+      const filters = matchItemMods(
+        ['Enemies within 6 metres have -9% to Fire Resistance', '+36% to Cold Resistance'],
+        [],
+        undefined,
+        makeItemInfo({ rarity: 'Rare', itemClass: 'Helmets' }),
+      )
+      const pseudo = filters.find((f) => f.id === 'pseudo.pseudo_total_elemental_resistance')
+      expect(pseudo?.value).toBe(36)
+    })
+
+    it('3.30 "within 6 metres" chaos and all-resistance debuffs feed no resistance pseudo', () => {
+      _setStatEntriesForTests([
+        {
+          id: 'explicit.stat_1902595112',
+          text: 'Enemies within 6 metres have +#% to Chaos Resistance',
+          type: 'explicit',
+        },
+        {
+          id: 'explicit.stat_668145148',
+          text: 'Enemies within 6 metres have #% to all Resistances',
+          type: 'explicit',
+        },
+      ])
+      const filters = matchItemMods(
+        ['Enemies within 6 metres have -9% to Chaos Resistance', 'Enemies within 6 metres have -5% to all Resistances'],
+        [],
+        undefined,
+        makeItemInfo({ rarity: 'Rare', itemClass: 'Helmets' }),
+      )
+      expect(filters.find((f) => f.id === 'pseudo.pseudo_total_chaos_resistance')).toBeUndefined()
+      expect(filters.find((f) => f.id === 'pseudo.pseudo_total_elemental_resistance')).toBeUndefined()
+      expect(filters.find((f) => f.id === 'pseudo.pseudo_total_resistance')).toBeUndefined()
     })
 
     it('unique enemy presence implicit still contributes to Total Elemental Resistance', () => {
@@ -7263,5 +7596,99 @@ describe('mod source badge (#565)', () => {
     ]
     const filters = matchItemMods([], ['Damage Penetrates 15% Elemental Resistances'], undefined, ring(), adv)
     expect(filters.find((f) => f.id === PEN.id)?.modSource).toBe('searing-exarch')
+  })
+})
+
+// ─── #699 PoE1 Viscera implicit twins ─────────────────────────────────────────
+
+describe('PoE1 Viscera implicit twins (#699)', () => {
+  // Catalog order puts the eldritch-helmet twin first; every Viscera listing
+  // (Greater Searing Exarch's Descry) indexes on the second.
+  const FORT_HELMET = { id: 'implicit.stat_335507772', text: '+# to maximum Fortification', type: 'implicit' }
+  const FORT_VISCERA = { id: 'implicit.stat_2094299742', text: '+# to maximum Fortification', type: 'implicit' }
+
+  let prevVersion: ReturnType<typeof getPoeVersion>
+  beforeEach(() => {
+    prevVersion = getPoeVersion()
+    setPoeVersion(1)
+    _setStatEntriesForTests([FORT_HELMET, FORT_VISCERA])
+  })
+  afterEach(() => {
+    _setStatEntriesForTests([])
+    setPoeVersion(prevVersion)
+  })
+
+  it('searches a Viscera Fortification roll on the twin Viscera index on', () => {
+    const filters = matchItemMods(
+      [],
+      ['+5 to maximum Fortification'],
+      undefined,
+      makeItemInfo({ rarity: 'Normal', itemClass: 'Viscera', baseType: "Searing Exarch's Descry" }),
+    )
+    const row = filters.find((f) => f.type === 'implicit')
+    expect(row?.id).toBe(FORT_VISCERA.id)
+    expect(row?.min).toBe(5)
+  })
+
+  it('leaves the same text on a helmet on the catalog-first twin', () => {
+    const filters = matchItemMods(
+      [],
+      ['+3 to maximum Fortification'],
+      undefined,
+      makeItemInfo({ itemClass: 'Helmets', baseType: 'Atonement Mask' }),
+    )
+    expect(filters.find((f) => f.type === 'implicit')?.id).toBe(FORT_HELMET.id)
+  })
+
+  // Inside Viscera the unique Coven Queen's Crown indexes on one twin and every
+  // regular part on the other; catalog order favours a different side per text.
+  describe("Coven Queen's Crown vs regular parts", () => {
+    const LIFE_REGULAR = { id: 'implicit.stat_1214601201', text: '#% more Maximum Life', type: 'implicit' }
+    const LIFE_CROWN = { id: 'implicit.stat_137377270', text: '#% more Maximum Life', type: 'implicit' }
+    const LIGHTNING_CROWN = {
+      id: 'implicit.stat_440826461',
+      text: '#% more Maximum Lightning Damage',
+      type: 'implicit',
+    }
+    const LIGHTNING_REGULAR = {
+      id: 'implicit.stat_261712318',
+      text: '#% more Maximum Lightning Damage',
+      type: 'implicit',
+    }
+
+    beforeEach(() => {
+      _setStatEntriesForTests([LIFE_REGULAR, LIFE_CROWN, LIGHTNING_CROWN, LIGHTNING_REGULAR])
+    })
+
+    const implicitIds = (baseType: string) =>
+      matchItemMods(
+        [],
+        ['10% more Maximum Life', '10% more Maximum Lightning Damage'],
+        undefined,
+        makeItemInfo({ rarity: 'Normal', itemClass: 'Viscera', baseType }),
+      )
+        .filter((f) => f.type === 'implicit')
+        .map((f) => f.id)
+
+    it('routes the unique to its own twins', () => {
+      expect(implicitIds("Coven Queen's Crown")).toEqual([LIFE_CROWN.id, LIGHTNING_CROWN.id])
+    })
+
+    it('routes a regular part to the other twins', () => {
+      expect(implicitIds("Warden's Arm")).toEqual([LIFE_REGULAR.id, LIGHTNING_REGULAR.id])
+    })
+  })
+})
+
+describe('"slower" against a "faster" stat', () => {
+  // Inquisitor's Claw prints "expires 19% slower"; trade only has "#% faster".
+  it('matches the faster stat with a negated value', () => {
+    _setStatEntriesForTests([
+      { id: 'implicit.stat_1625982517', text: 'Withered you Inflict expires #% faster', type: 'implicit' },
+    ])
+    const result = matchModToStat('Withered you Inflict expires 19% slower', false, 'implicit')
+    expect(result?.statId).toBe('implicit.stat_1625982517')
+    expect(result?.value).toBe(-19)
+    _setStatEntriesForTests([])
   })
 })

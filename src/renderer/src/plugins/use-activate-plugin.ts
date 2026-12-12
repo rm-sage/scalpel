@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react'
-import type { PluginActivate, RegisterOverlayOptions, ScalpelPluginContext } from '../../../plugin-sdk/src/types'
+import type {
+  GameRect,
+  PluginActivate,
+  RegisterOverlayOptions,
+  ScalpelPluginContext,
+} from '../../../plugin-sdk/src/types'
 import type { PoeItem, Zone } from '@shared/types'
 import { importPluginModule } from './import-plugin-module'
 import { resolveLeagueOptions } from '@renderer/shared/league-options'
@@ -9,7 +14,10 @@ export interface ActivatedPlugin {
   error: string | null
 }
 
-export function useActivatePlugin(pluginId: string): ActivatedPlugin {
+export function useActivatePlugin(
+  pluginId: string,
+  onInteractiveRegion?: (rect: GameRect | null) => void,
+): ActivatedPlugin {
   const [captured, setCaptured] = useState<ActivatedPlugin['captured']>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -71,7 +79,12 @@ export function useActivatePlugin(pluginId: string): ActivatedPlugin {
           void window.api.pluginCloseOverlay(pluginId)
         },
         onOverlayVisibility: (h) => window.api.onPluginOverlayVisibility(h),
+        isOverlayVisible: () => window.api.pluginOverlayVisible(pluginId),
         setInteractiveRegion: (rect) => {
+          if (onInteractiveRegion) {
+            onInteractiveRegion(rect)
+            return
+          }
           // Report the rect (in this window's CSS px) as an interactive panel so
           // the main-process uiohook hit-test flips THIS overlay window clickable
           // while the cursor is inside it. Empty array clears (stays click-through).
@@ -98,7 +111,13 @@ export function useActivatePlugin(pluginId: string): ActivatedPlugin {
           write: (content: string) => window.api.gameConfigWrite(content),
           onChange: (handler: () => void) => window.api.onGameConfigChange(handler),
         },
+        filter: {
+          read: () => window.api.pluginFilterRead(),
+          moveBaseTypes: (req) => window.api.pluginFilterMoveBaseTypes(pluginId, req),
+          onChange: (handler: () => void) => window.api.onPluginFilterChange(handler),
+        },
         prices: {
+          getSkillPrice: (name, level) => window.api.pricesGetSkill(name, level),
           getPrices: (opts) => window.api.pricesGet(opts),
           refresh: () => window.api.pricesRefresh(),
           onChange: (handler) => window.api.onPricesChange(handler),
@@ -137,7 +156,7 @@ export function useActivatePlugin(pluginId: string): ActivatedPlugin {
       unsubItem()
       unsubZone()
     }
-  }, [pluginId])
+  }, [pluginId, onInteractiveRegion])
 
   return { captured, error }
 }

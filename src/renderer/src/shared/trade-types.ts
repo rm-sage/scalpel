@@ -18,6 +18,8 @@ export interface Listing {
     foulbornMods?: string[]
     craftedMods?: string[]
     desecratedMods?: string[]
+    /** Unrevealed veiled affixes, in listing order (#693). Shown as grey "Veiled Mod" lines. */
+    veiledSlots?: Array<'prefix' | 'suffix'>
     ilvl?: number
     sockets?: Array<{ group: number; sColour: string }>
     gemLevel?: number
@@ -26,6 +28,7 @@ export interface Listing {
     chartZone?: string
     heistJob?: { skill: string; level: number }
     corrupted?: boolean
+    twiceCorrupted?: boolean
     mirrored?: boolean
     sanctified?: boolean
     identified?: boolean
@@ -48,6 +51,8 @@ export interface Listing {
     edps?: number
     dps?: number
     mapProperties?: Array<{ name: string; value: string }>
+    /** The item's in-game Ctrl+C text, built in main from the fetch JSON (#697). */
+    copyText?: string
   }
 }
 

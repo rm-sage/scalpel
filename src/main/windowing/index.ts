@@ -1,6 +1,7 @@
+import { desktop, type OverlayInteraction } from '../desktop'
 import { app, type BrowserWindow, screen } from 'electron'
-import { OverlayController } from 'electron-overlay-window'
-import { uIOhook } from 'uiohook-napi'
+import { platform } from '@scalpel/platform'
+import { gameDipBounds } from './geometry'
 import { guardNativeListener } from '../diagnostics'
 import { hideAllOnPoeBlur, isAnyScalpelWindowFocused } from './focus'
 import { seedUserPinned } from './pin'
@@ -8,6 +9,7 @@ import { prewarmSnapCanvas, type Rect, setSnapGhost } from './snap-canvas'
 import { type FlushEdges, nearestMountTarget } from './snap-mounts'
 import { fireOnLeaveScalpel, type OverlayState, overlays } from './state'
 import { createOverlayWindow } from './window'
+import { trackLinuxBounds } from './linux-bounds'
 
 export type { OverlayAnchor } from '@shared/types'
 export {
@@ -15,6 +17,7 @@ export {
   closeAllOverlaysOnPoeExit,
   hideAllOnPoeBlur,
   hideFocusedOrAnyVisibleSecondaryOverlay,
+  hideOverlaysOnGameClick,
   isAnyScalpelBrowserWindowFocused,
   isAnyScalpelWindowFocused,
   isInsideAnySecondaryOverlay,
@@ -30,6 +33,8 @@ export type { Rect }
 import type { OverlayAnchor } from '@shared/types'
 
 export interface OverlaySpec {
+  /** Dialogs claim input on show; panels receive normal input; annotations pass through. */
+  interaction?: () => OverlayInteraction
   /** Stable id, used for IPC channels and as a lookup key. Kebab-case. */
   id: string
   /** HTML filename in src/renderer/, e.g. 'cheat-sheets-grid.html'. */
@@ -73,6 +78,8 @@ export interface OverlaySpec {
    *  them also clears the alt-tab restore memory - the card silently never
    *  comes back. An explicit user unpin persists and beats this default. */
   defaultUserPinned?: boolean
+  /** Transient annotations can dismiss when a click is delivered to the game. */
+  dismissOnGameClick?: boolean
   /** Optional predicate consulted before showing an already-created window
    *  (regular show, the first show after did-finish-load, and the PoE-refocus
    *  restore). Return false to suppress the show. Window creation itself is
@@ -105,27 +112,15 @@ function anchorTimes(anchor: OverlayAnchor, base: Rect): Rect {
   }
 }
 
-/** Compute the DIP (logical) bounds an overlay window should occupy for the
- *  given anchor. Uses `screen.screenToDipRect(win, physRect)` - the same path
- *  the electron-overlay-window library uses for the main overlay - so behavior
- *  matches across all DPI / multi-monitor configurations.
- *
- *  Returns null when PoE bounds aren't available yet. */
+/** Anchors are fractions of the game's logical rectangle on every platform. */
 function anchorToDipBounds(win: BrowserWindow, anchor: OverlayAnchor): Rect | null {
-  const tb = OverlayController.targetBounds
-  if (!tb || tb.width <= 0 || tb.height <= 0) return null
-  const phys = anchorTimes(anchor, { x: tb.x, y: tb.y, width: tb.width, height: tb.height })
-  return screen.screenToDipRect(win, phys)
+  const base = gameDipBounds(win)
+  return base ? anchorTimes(anchor, base) : null
 }
 
-/** Compute an anchor from a window's current DIP bounds. Converts PoE's
- *  physical bounds to DIP using the same `screenToDipRect` path so the
- *  numerator and denominator are in the same coordinate space. */
 function boundsToAnchor(win: BrowserWindow): OverlayAnchor | null {
-  const tb = OverlayController.targetBounds
-  if (!tb || tb.width <= 0 || tb.height <= 0) return null
-  const poeDip = screen.screenToDipRect(win, { x: tb.x, y: tb.y, width: tb.width, height: tb.height })
-  if (poeDip.width <= 0 || poeDip.height <= 0) return null
+  const poeDip = gameDipBounds(win)
+  if (!poeDip || poeDip.width <= 0 || poeDip.height <= 0) return null
   const cur = win.getBounds()
   return {
     fracX: (cur.x - poeDip.x) / poeDip.width,
@@ -340,7 +335,7 @@ function scheduleSnapGhostSafetyClear(): void {
   snapGhostSafetyTimer = setTimeout(runSnapGhostSafetyClear, 300)
 }
 
-uIOhook.on(
+platform().input.on(
   'mousedown',
   guardNativeListener('mousedown-snap', (e) => {
     if (e.button === 1) {
@@ -349,7 +344,7 @@ uIOhook.on(
     }
   }),
 )
-uIOhook.on(
+platform().input.on(
   'mouseup',
   guardNativeListener('mouseup-snap', (e) => {
     if (e.button === 1) {
@@ -428,12 +423,16 @@ function makeOverlayApi(state: OverlayState): SecondaryOverlay {
 
 function ensureWin(state: OverlayState): BrowserWindow {
   if (state.win && !state.win.isDestroyed()) return state.win
-  // Window must exist before we can call `screen.screenToDipRect(win, ...)`
+  // Create the window before resolving its display-dependent bounds.
   // (the same path the library uses for the main overlay), so create at a
   // sensible placeholder - the display PoE is on if known, otherwise primary
   // workArea - then immediately overwrite with the anchor-derived DIP bounds.
   const placeholder = pickPlaceholderBounds()
-  const win = createOverlayWindow({ htmlEntry: state.spec.htmlEntry, bounds: placeholder })
+  const win = createOverlayWindow({
+    htmlEntry: state.spec.htmlEntry,
+    bounds: placeholder,
+    interaction: state.spec.interaction,
+  })
   state.win = win
   applyAnchorBounds(state)
   prewarmSnapCanvas()
@@ -460,7 +459,7 @@ function ensureWin(state: OverlayState): BrowserWindow {
  *  PoE is on (so the placeholder is on the right monitor), falling back to
  *  the primary display's workArea when PoE isn't attached. Always in DIP. */
 function pickPlaceholderBounds(): Rect {
-  const tb = OverlayController.targetBounds
+  const tb = desktop.getGameBounds()
   if (tb && tb.width > 0 && tb.height > 0) {
     const display = screen.getDisplayNearestPoint({
       x: tb.x + Math.round(tb.width / 2),
@@ -474,9 +473,7 @@ function pickPlaceholderBounds(): Rect {
 function showState(state: OverlayState): void {
   const win = ensureWin(state)
   // The did-finish-load handler above takes care of the very first show.
-  // Subsequent shows (window already loaded) just flip opacity. No .focus()
-  // call - we never want to steal focus from PoE (background PoE breaks
-  // hold-to-move and re-triggers PoE-blur which causes overlay flicker).
+  // Subsequent shows apply the same interaction policy as the first show.
   if (win.webContents.isLoading()) return
   if (win.isVisible()) return
   if (state.spec.gateShow && !state.spec.gateShow()) return
@@ -511,6 +508,13 @@ app.on('before-quit', () => {
 })
 
 function wireWindowEvents(state: OverlayState, win: BrowserWindow): void {
+  if (process.platform === 'linux') {
+    trackLinuxBounds(
+      win,
+      () => state.inProgrammaticMove,
+      () => persistBounds(state),
+    )
+  }
   win.on('close', (e) => {
     if (appQuitting) return
     e.preventDefault()
@@ -546,7 +550,7 @@ function wireWindowEvents(state: OverlayState, win: BrowserWindow): void {
       // PoE keeps the overlay alive; focus moving to another Scalpel window
       // (main overlay or sibling secondary) does too. Only hide when focus
       // genuinely left the app.
-      if (OverlayController.targetHasFocus || isAnyScalpelWindowFocused()) return
+      if (platform().windowTracker.targetHasFocus || isAnyScalpelWindowFocused()) return
       // Hide every visible secondary overlay, not just this one. Sibling
       // overlays (the pinned-zone overlay, in particular) never receive
       // their own blur event because they were never focused - the user
@@ -613,10 +617,11 @@ export function getSecondaryOverlayWindows(): BrowserWindow[] {
 
 /** Subscribe to PoE attach/move/resize events and re-anchor every registered
  *  secondary overlay's window to track PoE. Call once during main-process boot
- *  after OverlayController is wired up. */
+ *  after the window tracker is wired up. */
 export function subscribeToPoeMoves(): void {
-  OverlayController.events.on('attach', guardNativeListener('reposition-attach', repositionAll))
-  OverlayController.events.on('moveresize', guardNativeListener('reposition-moveresize', repositionAll))
+  const { events } = platform().windowTracker
+  events.on('attach', guardNativeListener('reposition-attach', repositionAll))
+  events.on('moveresize', guardNativeListener('reposition-moveresize', repositionAll))
 }
 
 function repositionAll(): void {

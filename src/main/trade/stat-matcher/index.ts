@@ -2,6 +2,7 @@ import type { AdvancedMod } from '@shared/types'
 import type { StatFilter } from '../trade'
 import type { DefenseValues, ItemInfo } from './context'
 import { deriveContext } from './context'
+import { getPoeVersion } from '@main/game-state'
 import { ITEM_CLASS_TO_CATEGORY } from './item-classes'
 import { buildAtzoatlFilters } from './producers/atzoatl'
 import { buildBasePercentileFilter } from './producers/base-percentile'
@@ -28,6 +29,7 @@ import { buildMercenaryWarrantFilters } from './producers/mercenary-warrant'
 import { buildScryingOrbFilters } from './producers/scrying-orb'
 import { buildSocketFilters } from './producers/sockets'
 import { buildStoredExperienceFilters } from './producers/stored-experience'
+import { buildVeiledFilters } from './producers/veiled'
 import { buildTabletFilters } from './producers/tablets'
 import { buildTimelessFilters } from './producers/timeless'
 import { buildUltimatumFilters } from './producers/ultimatum'
@@ -86,7 +88,7 @@ export function matchItemMods(
   const basePercentileFilters = buildBasePercentileFilter(ctx)
 
   // Add weapon DPS filters
-  const weaponFilters = buildWeaponDpsFilters(itemInfo, qualityNorm, ctx.pct)
+  const weaponFilters = buildWeaponDpsFilters(itemInfo, qualityNorm, ctx.pct, getPoeVersion() === 2)
 
   // Process imbue lines (gem imbued supports)
   const imbueFilters = buildImbueFilters(itemInfo)
@@ -111,6 +113,9 @@ export function matchItemMods(
 
   // Facetor's Lens stored experience
   const storedExperienceFilters = buildStoredExperienceFilters(itemInfo?.storedExperience)
+
+  // Unrevealed veiled affix chips (#693)
+  const veiledFilters = buildVeiledFilters(itemInfo)
 
   // Inscribed Ultimatum chips
   const ultimatumFilters = buildUltimatumFilters(itemInfo)
@@ -165,6 +170,7 @@ export function matchItemMods(
     ...gemFilters,
     ...heistFilters,
     ...storedExperienceFilters,
+    ...veiledFilters,
     ...ultimatumFilters,
     ...logbookFilters,
     ...atzoatlFilters,

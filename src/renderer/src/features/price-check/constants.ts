@@ -28,6 +28,7 @@ export const CHIP_COLORS: Record<string, string> = {
   'pseudo.pseudo_number_of_empty_prefix_mods': '#4caf50',
   'pseudo.pseudo_number_of_empty_suffix_mods': '#4caf50',
   'misc.corrupted': '#ef5350',
+  'misc.twice_corrupted': '#ef5350',
   'misc.mirrored': '#8787FE',
   'misc.sanctified': '#e7b356',
   'misc.identified': '#ffb74d',
@@ -35,15 +36,7 @@ export const CHIP_COLORS: Record<string, string> = {
   'misc.exclude_elder': '#81c784',
 }
 
-export const TERNARY_CHIP_IDS = new Set([
-  'misc.corrupted',
-  'misc.mirrored',
-  'misc.fractured',
-  'misc.vestigial',
-  'misc.foulborn',
-  'misc.sanctified',
-])
-export const MINMAX_CHIP_IDS = new Set(['misc.ilvl'])
+export { MINMAX_CHIP_IDS, TERNARY_CHIP_IDS } from '@shared/price-check-chips'
 
 export function getChipColor(id: string): string {
   if (CHIP_COLORS[id]) return CHIP_COLORS[id]

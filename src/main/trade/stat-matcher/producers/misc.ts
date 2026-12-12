@@ -10,6 +10,7 @@ type MiscItemInfo = {
   quality: number
   itemLevel: number
   corrupted: boolean
+  twiceCorrupted?: boolean
   mirrored: boolean
   identified?: boolean
   influence?: string[]
@@ -266,6 +267,23 @@ export function buildMiscFilters(
       max: null,
       enabled: false,
       chipState: 'yes',
+      type: 'misc',
+    })
+  }
+
+  // Twice Corrupted (#694): a second corruption can brick or bless an item, so
+  // once- and twice-corrupted copies price on separate markets -- Corrupted: Yes
+  // alone mixes them. Only on corrupted items: Corrupted: No already excludes
+  // twice-corrupted copies, so the chip would be redundant on a clean one.
+  if (itemInfo.corrupted && out.some((f) => f.id === 'misc.corrupted')) {
+    out.push({
+      id: 'misc.twice_corrupted',
+      text: 'Twice Corrupted',
+      value: null,
+      min: null,
+      max: null,
+      enabled: false,
+      chipState: itemInfo.twiceCorrupted ? 'yes' : 'no',
       type: 'misc',
     })
   }

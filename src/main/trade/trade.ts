@@ -10,11 +10,13 @@ import tabletModMap from '@shared/data/trade/tablet-mods.json'
 import { TRANSFIGURED_GEM_DISC } from '@shared/data/trade/transfigured-gems'
 import { vaalGemType } from '@shared/data/trade/vaal-gems'
 import { getTradeUrls } from '@shared/endpoints'
+import { stripTradeTokens } from '@shared/game-text'
 import { hasGeneratedName, isClusterJewel, isSkillGem, splitRuneTier } from '@shared/poe-item'
 import { recordMainBreadcrumb } from '../diagnostics'
 import { getPoeVersion } from '../game-state'
 import { getOverlayWindow } from '../overlay'
 import { harvestIcons } from './icon-cache'
+import { listingCopyText } from './listing-copy-text'
 import { getUniquesByBase } from './prices'
 import { adjustRateLimits, RateLimiter } from './rate-limiter'
 import { getStatEntries } from './stat-matcher/stats-cache'
@@ -82,15 +84,7 @@ interface TradeDialect {
   weightedPseudoIds: ReadonlySet<string>
 }
 
-/** PoE2 trade-fetch responses return mod text with localization tokens like
- *  `[Attributes|Attribute]` and `[Spirit]` embedded in the string. Trade-site UI
- *  resolves these via its i18n layer; we don't have that, so rewrite the tokens
- *  into their display form: `[a|b]` -> `b`, `[a]` -> `a`. No-op on PoE1 strings
- *  (which never contain these brackets) so it runs unconditionally. Mirrors EE2's
- *  parseAffixStrings helper. */
-export function stripTradeTokens(s: string): string {
-  return s.replace(/\[([^\]|]+)\|?([^\]]*)\]/g, (_, a: string, b: string) => b || a)
-}
+export { stripTradeTokens }
 
 /** Special categories GGG tags onto a folded `explicitMods` entry. */
 const MOD_CATEGORY_FLAGS = ['fractured', 'crafted', 'desecrated', 'mutated'] as const
@@ -211,11 +205,14 @@ interface TradeListing {
     foulbornMods?: string[]
     craftedMods?: string[]
     desecratedMods?: string[]
+    /** Unrevealed veiled affixes, in listing order (#693). Shown as grey "Veiled Mod" lines. */
+    veiledSlots?: Array<'prefix' | 'suffix'>
     ilvl?: number
     sockets?: Array<{ group: number; sColour: string }>
     gemLevel?: number
     quality?: number
     corrupted?: boolean
+    twiceCorrupted?: boolean
     mirrored?: boolean
     sanctified?: boolean
     identified?: boolean
@@ -232,6 +229,8 @@ interface TradeListing {
     chartZone?: string
     /** Mercenary Warrant kit, in the order the item prints it. */
     mercenarySkills?: Array<{ name: string; icon?: string; supports: Array<{ name: string; tier?: number }> }>
+    /** The item's in-game Ctrl+C text, for the listing's Copy to Clipboard (#697). */
+    copyText?: string
   }
 }
 
@@ -284,7 +283,7 @@ export interface StatFilter {
   // displayValue="Defeat waves of enemies"). Flows over IPC to the renderer's
   // value box; the trade query builder reads `option`, not this.
   displayValue?: string
-  timelessLeaders?: string[] // all leader stat IDs for timeless count group
+  timelessLeaders?: string[] // leader stat IDs a synthetic timeless chip searches (whole family, or one leader)
   foulborn?: boolean
   /** True when a unique mod rolled at or above its best possible value (perfect, or
    *  over-rolled by Vaal/corruption above the listed max / single value). Drives the
@@ -724,25 +723,31 @@ export interface SearchTradeOptions {
   loggedIn?: boolean
 }
 
-export async function searchTrade(
-  league: string,
-  item: {
-    name: string
-    baseType: string
-    itemClass: string
-    rarity: string
-    armour?: number
-    evasion?: number
-    energyShield?: number
-    ward?: number
-    block?: number
-    vaalGem?: boolean
-  },
+export type TradeQueryItem = {
+  name: string
+  baseType: string
+  itemClass: string
+  rarity: string
+  armour?: number
+  evasion?: number
+  energyShield?: number
+  ward?: number
+  block?: number
+  vaalGem?: boolean
+}
+
+export interface BuiltTradeQuery {
+  body: { query: Record<string, unknown>; sort: { price: 'asc' } }
+  loginRequiredField: { loginRequiredPseudoIds?: string[]; loginRequiredMercenaryIds?: string[] }
+}
+
+/** Pure, synchronous query builder behind searchTrade. Stats must already be loaded. */
+export function buildTradeQuery(
+  item: TradeQueryItem,
   statFilters: StatFilter[],
   options: SearchTradeOptions = {},
-): Promise<TradeResult> {
+): BuiltTradeQuery {
   const { tradeStatus = 'available', tradePriceOption, listedTime, collapseListings = true, loggedIn = true } = options
-  await _ensureStatsLoaded()
   const dialect = TRADE_DIALECTS[getPoeVersion()]
   const priceOption = tradePriceOption ?? dialect.priceDivinePair
 
@@ -1044,12 +1049,17 @@ export async function searchTrade(
     if (f.id === 'misc.gem_transfigured') miscQuery.gem_transfigured = { option: f.enabled ? 'true' : 'false' }
     if (f.id === 'misc.corrupted' && (f.chipState === 'yes' || f.chipState === 'no'))
       miscQuery.corrupted = { option: ynToOption(f.chipState) }
+    if (f.id === 'misc.twice_corrupted' && (f.chipState === 'yes' || f.chipState === 'no'))
+      miscQuery.twice_corrupted = { option: ynToOption(f.chipState) }
     if (f.id === 'misc.mirrored' && (f.chipState === 'yes' || f.chipState === 'no'))
       miscQuery.mirrored = { option: ynToOption(f.chipState) }
     if (f.id === 'misc.vestigial' && (f.chipState === 'yes' || f.chipState === 'no'))
       miscQuery.vestigial = { option: ynToOption(f.chipState) }
     if (f.id === 'misc.foulborn' && (f.chipState === 'yes' || f.chipState === 'no'))
       miscQuery.mutated = { option: ynToOption(f.chipState) }
+    // Veiled lines are hidden on unidentified items, so an unid search drops the filter.
+    if (f.id === 'misc.veiled' && !unidEnabled && (f.chipState === 'yes' || f.chipState === 'no'))
+      miscQuery.veiled = { option: ynToOption(f.chipState) }
     if (f.id === 'misc.sanctified' && (f.chipState === 'yes' || f.chipState === 'no'))
       miscQuery.sanctified = { option: ynToOption(f.chipState) }
     if (f.id === 'misc.identified') miscQuery.identified = { option: f.enabled ? 'false' : 'true' }
@@ -1173,7 +1183,7 @@ export async function searchTrade(
     'pseudo.pseudo_number_of_empty_suffix_mods',
     'pseudo.pseudo_number_of_affix_mods',
   ])
-  // Map pseudo stats (More Scarabs, etc.) go through stat filters too
+  // Map pseudo stats (More Threads, etc.) go through stat filters too
   const mapPseudoIds = new Set([
     'pseudo.pseudo_map_more_scarab_drops',
     'pseudo.pseudo_map_more_currency_drops',
@@ -1300,9 +1310,10 @@ export async function searchTrade(
     }
   }
 
-  // Timeless jewel: "any leader" uses count group, specific leader uses and group
+  // Timeless jewel: "Any Leader" searches the seed across the leader family (count group);
+  // the other chips search one leader, at the seed or at any seed (and group).
   const timelessAny = timelessFilters.find((f) => f.id === 'timeless-any')
-  const timelessSpecific = timelessFilters.find((f) => f.id !== 'timeless-any')
+  const timelessOne = timelessFilters.find((f) => f.id !== 'timeless-any')
   if (timelessAny?.timelessLeaders) {
     statGroups.push({
       type: 'count',
@@ -1312,10 +1323,10 @@ export async function searchTrade(
       })),
       value: { min: 1 },
     })
-  } else if (timelessSpecific) {
+  } else if (timelessOne) {
     statGroups.push({
       type: 'and',
-      filters: [{ id: timelessSpecific.id, value: { min: timelessSpecific.min, max: timelessSpecific.max } }],
+      filters: (timelessOne.timelessLeaders ?? [timelessOne.id]).map((id) => ({ id, value: minMaxValue(timelessOne) })),
     })
   }
 
@@ -1453,10 +1464,18 @@ export async function searchTrade(
     trade_filters: { disabled: false, filters: tradeFiltersInner },
   }
 
-  const body = JSON.stringify({
-    query,
-    sort: { price: 'asc' },
-  })
+  return { body: { query, sort: { price: 'asc' } }, loginRequiredField }
+}
+
+export async function searchTrade(
+  league: string,
+  item: TradeQueryItem,
+  statFilters: StatFilter[],
+  options: SearchTradeOptions = {},
+): Promise<TradeResult> {
+  await _ensureStatsLoaded()
+  const { body: queryBody, loginRequiredField } = buildTradeQuery(item, statFilters, options)
+  const body = JSON.stringify(queryBody)
 
   const urls = getTradeUrls(getPoeVersion())
   const searchResult = (await fetchJson(urls.search(league), {
@@ -1546,18 +1565,24 @@ export interface FetchEntry {
     fracturedMods?: FetchItemMod[]
     craftedMods?: FetchItemMod[]
     desecratedMods?: FetchItemMod[]
+    veiledMods?: FetchItemMod[]
     enchantMods?: FetchItemMod[]
     runeMods?: FetchItemMod[]
     ilvl?: number
-    sockets?: Array<{ group: number; sColour: string }>
-    properties?: Array<{ name: string; values: Array<[string, number]>; type?: number }>
+    /** PoE2 rune sockets also carry `type: 'rune'`. */
+    sockets?: Array<{ group: number; sColour: string; type?: string }>
+    properties?: Array<{ name: string; values: Array<[string, number]>; type?: number; displayMode?: number }>
+    requirements?: Array<{ name: string; values: Array<[string, number]>; displayMode?: number }>
     additionalProperties?: Array<{ name: string; values: Array<[string, number]>; type?: number }>
     corrupted?: boolean
+    doubleCorrupted?: boolean
     duplicated?: boolean
     sanctified?: boolean
     identified?: boolean
     frameType?: number
     extended?: {
+      /** PoE1 only: base64 of GGG's own Ctrl+C text for the item. */
+      text?: string
       ar?: number
       ev?: number
       es?: number
@@ -1654,11 +1679,16 @@ export function parseFetchedListings(fetchedEntries: FetchEntry[]): TradeListing
             craftedMods: crafted,
             foulbornMods: foulborn,
             desecratedMods: desecrated,
+            // Each veiled entry's description is its slot ("Prefix02", "Suffix04").
+            veiledSlots: r.item.veiledMods?.length
+              ? r.item.veiledMods.map((e) => (/^suffix/i.test(modEntryText(e)) ? 'suffix' : 'prefix'))
+              : undefined,
             ilvl: r.item.ilvl,
             sockets: r.item.sockets,
-            gemLevel: r.item.properties?.find((p) => p.name === 'Level')?.values?.[0]?.[0]
-              ? parseInt(r.item.properties.find((p) => p.name === 'Level')!.values[0][0], 10)
-              : undefined,
+            gemLevel: (() => {
+              const value = r.item.properties?.find((p) => stripTradeTokens(p.name) === 'Level')?.values?.[0]?.[0]
+              return value ? parseInt(value, 10) : undefined
+            })(),
             quality: (() => {
               // PoE1 names the property "Quality"; PoE2 wraps it in a localization
               // tag ("[Quality]"). Both carry GGG's quality property type code 6,
@@ -1695,6 +1725,7 @@ export function parseFetchedListings(fetchedEntries: FetchEntry[]): TradeListing
               return { skill: prop?.values[1]?.[0] as string, level: parseInt(prop?.values[0]?.[0] as string, 10) }
             })(),
             corrupted: r.item.corrupted,
+            twiceCorrupted: r.item.doubleCorrupted,
             mirrored: r.item.duplicated,
             sanctified: r.item.sanctified,
             identified: r.item.identified,
@@ -1815,6 +1846,7 @@ export function parseFetchedListings(fetchedEntries: FetchEntry[]): TradeListing
               icon: s.icon,
               supports: (s.supports ?? []).map((sup) => ({ name: sup.name, tier: sup.tier })),
             })),
+            copyText: listingCopyText(r.item),
           }
         })()
       : undefined,
@@ -2046,6 +2078,7 @@ async function fetchAndMapListings(ids: string[], queryId: string): Promise<Trad
         corrupted?: boolean
         duplicated?: boolean
         identified?: boolean
+        extended?: { text?: string }
       }
     }>
   }
@@ -2101,6 +2134,7 @@ async function fetchAndMapListings(ids: string[], queryId: string): Promise<Trad
           mapProperties: r.item.properties
             ?.filter((p) => p.values?.[0]?.[0] != null)
             .map((p) => ({ name: p.name, value: p.values[0][0] })),
+          copyText: listingCopyText(r.item),
         }
       : undefined,
   }))
@@ -2203,11 +2237,13 @@ export async function searchMapsByRegex(
   const mapFilterObj: Record<string, unknown> = {
     map_tier: { min: tier, max: tier },
   }
-  if (qualifiers.quantity) mapFilterObj.map_iiq = { min: qualifiers.quantity }
+  // The 'quantity' qualifier is labelled Atlas Drops since 3.30, which trade indexes
+  // as map_bonus; map_iiq is now the quality-only Item Quantity and matches nothing.
+  if (qualifiers.quantity) mapFilterObj.map_bonus = { min: qualifiers.quantity }
   if (qualifiers.packsize) mapFilterObj.map_packsize = { min: qualifiers.packsize }
   if (qualifiers.rarity) mapFilterObj.map_iir = { min: qualifiers.rarity }
 
-  // Pseudo stat qualifiers (More Maps, More Currency, More Scarabs, More Div Cards)
+  // Pseudo stat qualifiers (More Maps, More Currency, More Threads, More Div Cards)
   const pseudoQualMap: Record<string, string> = {
     moremaps: 'pseudo.pseudo_map_more_map_drops',
     morecurrency: 'pseudo.pseudo_map_more_currency_drops',

@@ -96,6 +96,7 @@ export const TabletGenerator = forwardRef<GeneratorHandle, GeneratorProps>(funct
     abyss: !!typeFlags.abyss,
     temple: !!typeFlags.temple,
     overseer: !!typeFlags.overseer,
+    expedition: !!typeFlags.expedition,
   }
 
   const regex = buildTabletRegex({
@@ -149,6 +150,7 @@ export const TabletGenerator = forwardRef<GeneratorHandle, GeneratorProps>(funct
           abyss: type.abyss ? 1 : 0,
           temple: type.temple ? 1 : 0,
           overseer: type.overseer ? 1 : 0,
+          expedition: type.expedition ? 1 : 0,
           usesEnabled: usesEnabled ? 1 : 0,
           usesValue,
           round10: round10 ? 1 : 0,
@@ -170,6 +172,7 @@ export const TabletGenerator = forwardRef<GeneratorHandle, GeneratorProps>(funct
           abyss: !!q.abyss,
           temple: !!q.temple,
           overseer: !!q.overseer,
+          expedition: !!q.expedition,
         })
         setUsesEnabled(!!q.usesEnabled)
         setUsesValue(q.usesValue && q.usesValue > 0 ? q.usesValue : 1)
@@ -305,7 +308,12 @@ export const TabletGenerator = forwardRef<GeneratorHandle, GeneratorProps>(funct
         </div>
         <div
           className="overflow-hidden transition-all duration-150"
-          style={{ maxHeight: searchOpen ? 40 : 0, marginTop: searchOpen ? 8 : 0, opacity: searchOpen ? 1 : 0 }}
+          style={{
+            maxHeight: searchOpen ? 40 : 0,
+            marginTop: searchOpen ? 8 : 0,
+            opacity: searchOpen ? 1 : 0,
+            visibility: searchOpen ? 'visible' : 'hidden',
+          }}
         >
           <div className="relative">
             <input
@@ -483,7 +491,7 @@ function QualifierSection({ label, children }: { label: string; children: React.
         className="flex items-center gap-2 px-3 py-[8px] sticky-group-header sticky top-0 z-[1]"
         style={{ height: 39, boxSizing: 'border-box' }}
       >
-        <span className="text-[10px] uppercase tracking-wider font-bold flex-1 text-text">{label}</span>
+        <span className="text-[11px] uppercase tracking-wider font-bold flex-1 text-text">{label}</span>
       </div>
       {children}
     </div>

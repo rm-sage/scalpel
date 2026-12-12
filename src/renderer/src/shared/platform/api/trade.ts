@@ -45,6 +45,13 @@ export function batchLookupDivCardPrices(
   return window.api.batchLookupDivCardPrices(cardNames, league)
 }
 
+export function batchLookupScryingOrbPrices(
+  areas: string[],
+  league: string,
+): Promise<Record<string, { chaosValue: number; divineValue?: number } | null>> {
+  return window.api.batchLookupScryingOrbPrices(areas, league)
+}
+
 export function batchLookupPrices(
   baseTypes: string[],
   league: string,
@@ -64,6 +71,7 @@ export function sisterOpenPriceCheck(ref: {
   name: string
   baseType?: string
   category: 'base' | 'unique' | 'divination' | 'gem' | 'beast'
+  unidentified?: boolean
 }): Promise<void> {
   return window.api.sisterOpenPriceCheck(ref)
 }

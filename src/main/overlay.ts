@@ -1,20 +1,29 @@
+import { desktop } from './desktop'
 import { join } from 'node:path'
 import { BrowserWindow, ipcMain, screen, webContents } from 'electron'
-import { OVERLAY_WINDOW_OPTS, OverlayController } from 'electron-overlay-window'
-import { uIOhook } from 'uiohook-napi'
 import { startClientLogWatcher } from './client-log'
 import { guardNativeListener, registerDiagnosticProvider } from './diagnostics'
+import { setGameAttached } from './game-presence'
 import { getPoeVersion, setPoeVersion } from './game-state'
 import { loadTierData, refreshTierData } from './tier-data'
 import { loadPremiumMods, refreshPremiumMods } from './premium-mods'
 import { loadEndgameFilterSupport, refreshEndgameFilterSupport } from './trade/endgame-filter-support'
-import { closeAllOverlaysOnPoeExit, isAnyScalpelWindowFocused, isInsideAnySecondaryOverlay } from './windowing'
+import {
+  closeAllOverlaysOnPoeExit,
+  hideOverlaysOnGameClick,
+  isAnyScalpelWindowFocused,
+  isInsideAnySecondaryOverlay,
+} from './windowing'
 import { getWhiteboardOverlay } from './whiteboard'
 import { POE_SIDEBAR_RATIO } from '@shared/poe-geometry'
 import { GAME_TITLES } from '@shared/contracts/game-variant'
 import { IPC_CHANNELS } from '@shared/contracts/ipc'
+import { platform } from '@scalpel/platform'
+
+const { cursor, input, traits, windowTracker } = platform()
 
 let overlayWindow: BrowserWindow | null = null
+let unmapMainOverlay: (() => void) | null = null
 let overlayVisible = false
 let mouseOverPanel = false
 let closeOnClickOutside = false
@@ -50,7 +59,7 @@ export function setCloseOnClickOutside(enabled: boolean): void {
   closeOnClickOutside = enabled
 }
 
-// Panel bounds in physical screen coordinates (for uiohook mouse hit testing).
+// Panel bounds in physical screen coordinates (for input hook mouse hit testing).
 // Updated by the renderer reporting its actual CSS bounding rects, which we convert
 // to physical pixels. Keyed by sender webContents ID so multiple windows (main overlay,
 // whiteboard toolbar, etc.) can each report their own rects without overwriting each other.
@@ -76,9 +85,13 @@ function flatPanelRects(): PhysRect[] {
 /** Return the window that owns the topmost rect containing (x, y), or null. */
 function windowAtPoint(x: number, y: number): BrowserWindow | null {
   for (const entry of panelRectsBySender.values()) {
+    // A hidden window keeps its last reported rects until its renderer clears
+    // them, and must not be made interactive on the strength of stale geometry.
+    if (entry.win.isDestroyed() || !entry.win.isVisible()) continue
+    if (traits.compositorFocus && entry.win === overlayWindow && !overlayVisible) continue
     for (const r of entry.rects) {
       if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-        return entry.win.isDestroyed() ? null : entry.win
+        return entry.win
       }
     }
   }
@@ -88,8 +101,12 @@ function windowAtPoint(x: number, y: number): BrowserWindow | null {
 function getScaleFactor(): number {
   // Use the display the game is actually on, not the primary display.
   // Multi-monitor setups with different DPIs need the correct scale factor.
-  const tb = OverlayController.targetBounds
+  const tb = windowTracker.targetBounds
   if (tb?.width) {
+    if (traits.compositorFocus) {
+      const dip = desktop.getGameBounds()
+      if (dip?.width) return tb.width / dip.width
+    }
     return screen.getDisplayNearestPoint({ x: tb.x + tb.width / 2, y: tb.y + tb.height / 2 }).scaleFactor
   }
   return screen.getPrimaryDisplay().scaleFactor
@@ -100,7 +117,7 @@ ipcMain.on('report-panel-rect', (event, payload: unknown) => {
   const rects = Array.isArray(payload)
     ? (payload as Array<{ left: number; top: number; width: number; height: number }>)
     : [payload as { left: number; top: number; width: number; height: number }]
-  const tb = OverlayController.targetBounds
+  const tb = windowTracker.targetBounds
   if (!tb?.width) return
   const sf = getScaleFactor()
   const phys = rects
@@ -114,6 +131,7 @@ ipcMain.on('report-panel-rect', (event, payload: unknown) => {
   const win = BrowserWindow.fromWebContents(event.sender)
   if (!win) return
   panelRectsBySender.set(event.sender.id, { win, rects: phys })
+  if (phys.length === 0 && currentInteractiveWindow === win) setInteractiveWindow(null)
 })
 
 ipcMain.on('clear-panel-rect', (event) => {
@@ -124,7 +142,7 @@ ipcMain.on('clear-panel-rect', (event) => {
   // unmount time).
   if (entry && !entry.win.isDestroyed()) {
     try {
-      entry.win.setIgnoreMouseEvents(true)
+      entry.win.setIgnoreMouseEvents(!(traits.compositorFocus && overlayVisible && entry.win === overlayWindow))
     } catch {}
   }
   if (currentInteractiveWindow === entry?.win) currentInteractiveWindow = null
@@ -132,7 +150,7 @@ ipcMain.on('clear-panel-rect', (event) => {
 
 // Allow renderer to pull initial state on mount (attach events may fire before renderer loads)
 ipcMain.handle('get-overlay-state', () => {
-  const tb = OverlayController.targetBounds
+  const tb = windowTracker.targetBounds
   const sf = getScaleFactor()
   return {
     poeVersion: getPoeVersion(),
@@ -150,10 +168,11 @@ ipcMain.handle('get-overlay-state', () => {
 ipcMain.on('lock-interactive', () => {
   interactiveLocked = true
   setInteractive(true)
-  OverlayController.activateOverlay()
+  windowTracker.activateOverlay()
 })
 ipcMain.on('unlock-interactive', () => {
   interactiveLocked = false
+  if (traits.compositorFocus && overlayVisible) return
   // Re-evaluate based on current mouse position
   if (!mouseOverPanel) setInteractive(false)
 })
@@ -173,9 +192,20 @@ let currentInteractiveWindow: BrowserWindow | null = null
  *  Setting a different window to interactive automatically reverts the prior
  *  one to click-through, so we never end up with two windows competing. */
 function setInteractiveWindow(win: BrowserWindow | null): void {
+  if (traits.compositorFocus && desktop.hasInteractiveDialog() && win !== overlayWindow) {
+    // A pending hover-exit timer or stale annotation region must not steal
+    // focus from a newly opened radial menu or whiteboard editor.
+    const prev = currentInteractiveWindow
+    currentInteractiveWindow = null
+    if (prev && !prev.isDestroyed()) prev.setIgnoreMouseEvents(true)
+    return
+  }
+  if (traits.compositorFocus && overlayVisible && win !== overlayWindow) return
+  if (!windowTracker.inputAllowed()) return
   if (currentInteractiveWindow === win) return
   // Revert prior window to click-through.
   const prev = currentInteractiveWindow
+  if (!win && prev && traits.compositorFocus) windowTracker.focusTarget()
   if (prev && !prev.isDestroyed()) {
     try {
       prev.setIgnoreMouseEvents(true)
@@ -192,44 +222,84 @@ function setInteractiveWindow(win: BrowserWindow | null): void {
     // exposes activateOverlay() for exactly this (it runs the native lib.activateOverlay()
     // on Linux). Only the attached main overlay can be activated this way, so secondary
     // windows (whiteboard, cheat sheets) fall outside this path. See issue #30.
-    if (process.platform === 'linux' && win === overlayWindow) {
+    if (traits.compositorFocus && win !== overlayWindow) {
+      desktop.focusOverlay(win)
+    } else if (process.platform === 'linux' && win === overlayWindow) {
       try {
-        OverlayController.activateOverlay()
+        windowTracker.activateOverlay()
       } catch {}
     }
-  } else if (process.platform === 'linux' && prev === overlayWindow) {
+  } else if (process.platform === 'linux' && !traits.compositorFocus && prev === overlayWindow) {
     // Cursor left the main overlay: hand native input focus back to PoE so the
     // game keeps receiving input (mirrors the focusTarget() handoff hideOverlay uses).
     try {
-      OverlayController.focusTarget()
+      windowTracker.focusTarget()
     } catch {}
   }
 }
 
 /** Compatibility shim used by the lock-interactive IPC and other paths that
  *  only care about the main overlay window. */
-function setInteractive(interactive: boolean): void {
+function setInteractive(interactive: boolean, releaseFocus = true): void {
   if (!overlayWindow || overlayWindow.isDestroyed()) return
   try {
     overlayWindow.setIgnoreMouseEvents(!interactive)
   } catch {
     // Window may be in a transitional state
   }
-  if (interactive) currentInteractiveWindow = overlayWindow
-  else if (currentInteractiveWindow === overlayWindow) currentInteractiveWindow = null
+  if (interactive) {
+    currentInteractiveWindow = overlayWindow
+    return
+  }
+  if (currentInteractiveWindow !== overlayWindow) return
+  currentInteractiveWindow = null
+  // Same handoff back to PoE as the cursor leaving the panel in setInteractiveWindow,
+  // unless another application has taken focus from the overlay since.
+  if (!releaseFocus || process.platform !== 'linux' || traits.compositorFocus || !overlayWindow.isFocused()) return
+  try {
+    windowTracker.focusTarget()
+  } catch {}
 }
 
-// Track mouse position via uiohook to toggle click-through
+// Track mouse position via the input hook to toggle click-through
 // Debounce exit to prevent flickering at DPI-scaled boundaries
 let exitTimer: ReturnType<typeof setTimeout> | null = null
+let lastTrackerPointerCheck = 0
+let trackerPointerTimer: ReturnType<typeof setTimeout> | null = null
 
-uIOhook.on(
+input.on(
   'mousemove',
-  guardNativeListener('mousemove', (e) => {
+  guardNativeListener('mousemove', function trackPointer(e) {
+    // A dialog owns input until explicitly dismissed. Hit-test updates can lag
+    // behind dragging; neither leaving a rect nor stale geometry may release it.
+    if (traits.compositorFocus && overlayVisible) return
+    if (traits.compositorFocus && desktop.hasInteractiveDialog()) {
+      setInteractiveWindow(null)
+      return
+    }
     // No rects reported yet -- skip hit testing. (Whiteboard registers its own
     // rects independently of the main overlay's `overlayVisible` flag.)
     if (panelRectsBySender.size === 0) return
-    const winUnder = windowAtPoint(e.x, e.y)
+    let point = e
+    if (traits.compositorFocus) {
+      // Limit compositor queries for high polling-rate gaming mice.
+      const elapsed = Date.now() - lastTrackerPointerCheck
+      if (elapsed < 32) {
+        // Sample once more after the last motion event, even if the pointer
+        // stops immediately upon entering a button or drag grip.
+        if (!trackerPointerTimer)
+          trackerPointerTimer = setTimeout(() => {
+            trackerPointerTimer = null
+            trackPointer(e)
+          }, 32 - elapsed)
+        return
+      }
+      lastTrackerPointerCheck = Date.now()
+      const trackerPoint = cursor.trackerPoint()
+      if (!trackerPoint) return
+      point = { ...e, ...trackerPoint }
+    }
+    const winUnder = windowAtPoint(point.x, point.y)
     if (winUnder) {
       if (exitTimer) {
         clearTimeout(exitTimer)
@@ -252,10 +322,20 @@ uIOhook.on(
 // Close overlay when clicking outside the panel
 // Use mousedown (not click) so the overlay hides immediately on press,
 // before PoE grabs focus and causes a flash.
-uIOhook.on(
+input.on(
   'mousedown',
   guardNativeListener('mousedown-overlay', (e) => {
+    if (!overlayVisible && !desktop.hasInteractiveDialog() && windowTracker.inputAllowed()) {
+      const point = traits.compositorFocus ? cursor.trackerPoint() : e
+      if (point && !windowAtPoint(point.x, point.y) && (windowTracker.targetHasFocus || traits.compositorFocus)) {
+        if (hideOverlaysOnGameClick()) {
+          setInteractiveWindow(null)
+          desktop.focusGame()
+        }
+      }
+    }
     if (!overlayVisible) return
+    if (!windowTracker.inputAllowed()) return
     // Only process clicks if the overlay window is actually visible on screen
     if (!overlayWindow || overlayWindow.isDestroyed() || !overlayWindow.isVisible()) return
     if (!isInsidePanel(e.x, e.y)) {
@@ -266,10 +346,15 @@ uIOhook.on(
       // panel rect, so every click on it looks like a click "outside". Bail so we don't
       // disable interactivity (click-through to PoE) or close the overlay.
       if (interactiveLocked) return
+      if (traits.compositorFocus) {
+        hideOverlay()
+        return
+      }
       // Ensure click-through is enabled so the click reaches the game
       if (mouseOverPanel) {
         mouseOverPanel = false
-        setInteractive(false)
+        // hideOverlay hands focus back to PoE when the click closes the panel
+        setInteractive(false, !closeOnClickOutside)
       }
       if (closeOnClickOutside) {
         hideOverlay()
@@ -317,7 +402,7 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
     .catch(() => {})
   setInterval(() => refreshEndgameFilterSupport().catch(() => {}), 24 * 60 * 60 * 1000)
   overlayWindow = new BrowserWindow({
-    ...OVERLAY_WINDOW_OPTS,
+    ...windowTracker.overlayWindowOptions(),
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -325,6 +410,7 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
       contextIsolation: true,
     },
   })
+  windowTracker.adoptOverlay(overlayWindow)
 
   if (process.env.ELECTRON_RENDERER_URL) {
     overlayWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
@@ -337,25 +423,38 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
 
   overlayWindow.on('closed', () => {
     overlayWindow = null
+    unmapMainOverlay = null
   })
 
   // Prevent Windows show/hide animation by using opacity instead of hide/show.
   // electron-overlay-window calls hide()/showInactive() on focus changes, which
   // triggers the OS zoom animation. We intercept to use opacity instead.
   const origShowInactive = overlayWindow.showInactive.bind(overlayWindow)
+  const origHide = overlayWindow.hide.bind(overlayWindow)
   let opacityHidden = false
+  unmapMainOverlay = () => {
+    origHide()
+    opacityHidden = true
+  }
 
   overlayWindow.hide = () => {
-    if (Date.now() - lastShowTime < 100) return
+    if (!traits.compositorFocus && Date.now() - lastShowTime < 100) return
 
     // electron-overlay-window's native code calls .hide() on PoE blur. Skip
     // the hide when focus actually moved to another Scalpel window (cheat
     // sheets etc.) - that's an in-app interaction, not "user left the app".
-    if (isAnyScalpelWindowFocused()) return
+    if (traits.compositorFocus ? windowTracker.inputAllowed() : isAnyScalpelWindowFocused()) return
 
-    // Make it invisible and click-through - don't actually hide from OS to avoid animation
-    overlayWindow?.setOpacity(0)
+    // Linux setOpacity is a no-op; unmap so a hidden, click-through overlay
+    // cannot remain painted over another application. Windows avoids animation.
+    if (process.platform === 'linux' || traits.compositorFocus) origHide()
+    else overlayWindow?.setOpacity(0)
     overlayWindow?.setIgnoreMouseEvents(true)
+    currentInteractiveWindow = null
+    interactiveLocked = false
+    mouseOverPanel = false
+    if (exitTimer) clearTimeout(exitTimer)
+    exitTimer = null
 
     opacityHidden = true
     if (onGameBlur) setImmediate(onGameBlur)
@@ -363,7 +462,7 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
 
   overlayWindow.showInactive = () => {
     // Only show the overlay if POE actually has focus (alt-tab fix)
-    if (!OverlayController.targetHasFocus) return
+    if (traits.compositorFocus ? !windowTracker.inputAllowed() : !windowTracker.targetHasFocus) return
 
     // Restore opacity before showing so it's visible immediately
     overlayWindow?.setOpacity(1)
@@ -385,14 +484,11 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
   // In multi-title mode (experimental), pass both titles so the native tracker
   // can find either PoE1 or PoE2 without a restart. In single-title mode
   // (stable), attach to the specific game version only.
-  if (multiTitleMode) {
-    OverlayController.attachByTitles(overlayWindow, [GAME_TITLES[1], GAME_TITLES[2]])
-  } else {
-    OverlayController.attachByTitle(overlayWindow, GAME_TITLES[version])
-  }
+  windowTracker.attach(overlayWindow, multiTitleMode ? [GAME_TITLES[1], GAME_TITLES[2]] : [GAME_TITLES[version]])
 
-  OverlayController.events.on('attach', (ev) => {
+  windowTracker.events.on('attach', (ev) => {
     lastAttachAt = Date.now()
+    setGameAttached(true)
     try {
       // During a retarget, poeVersion was already set by retargetForGame()
       // so we skip titleIndex inference.
@@ -427,7 +523,7 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
       getWhiteboardOverlay()?.send(IPC_CHANNELS.SCREEN.SOURCE_INVALIDATED_EVENT)
       mouseOverPanel = false
       if (overlayVisible && overlayWindow && !overlayWindow.isDestroyed()) {
-        overlayWindow.setIgnoreMouseEvents(true)
+        overlayWindow.setIgnoreMouseEvents(!traits.compositorFocus)
         if (currentInteractiveWindow === overlayWindow) currentInteractiveWindow = null
         overlayWindow.webContents.send('skip-animation')
       }
@@ -436,7 +532,7 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
       console.error('[overlay] Error in attach handler:', err)
     }
   })
-  OverlayController.events.on('detach', () => {
+  windowTracker.events.on('detach', () => {
     lastDetachAt = Date.now()
     try {
       if (retargeting) {
@@ -448,6 +544,7 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
       // already hides the main overlay's BrowserWindow; we still need to
       // clear our renderer-side overlay state and hide every secondary
       // overlay using the same paths the Esc handler uses.
+      setGameAttached(false)
       hideOverlay()
       getWhiteboardOverlay()?.send(IPC_CHANNELS.SCREEN.SOURCE_INVALIDATED_EVENT)
       closeAllOverlaysOnPoeExit()
@@ -456,14 +553,14 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
       console.error('[overlay] Error in detach handler:', err)
     }
   })
-  OverlayController.events.on(
+  windowTracker.events.on(
     'focus',
     guardNativeListener('overlay-focus', () => {
       if (!overlayWindow || overlayWindow.isDestroyed()) return
 
       // Only show the overlay if POE actually has focus (not another window)
       // This prevents the overlay from appearing on top of other windows during rapid alt-tab
-      if (!OverlayController.targetHasFocus) return
+      if (!windowTracker.targetHasFocus) return
 
       // A refocused game may be a NEW window since the whiteboard's live-mirror
       // stream last opened (game restarted while the board sat hidden, so the
@@ -471,14 +568,14 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
       // no-op when the stream is already healthy, so per-alt-tab cost is one IPC.
       getWhiteboardOverlay()?.send(IPC_CHANNELS.SCREEN.SOURCE_MAYBE_STALE_EVENT)
 
-      const tb = OverlayController.targetBounds
+      const tb = windowTracker.targetBounds
       if (tb?.width) sendGameBounds(tb.width, tb.height)
       if (overlayVisible) {
         // Patched showInactive() fires onGameFocus internally, which resumes
         // hotkeys and restores any hidden secondary overlays.
         overlayWindow.showInactive()
         mouseOverPanel = false
-        overlayWindow.setIgnoreMouseEvents(true)
+        overlayWindow.setIgnoreMouseEvents(!traits.compositorFocus)
         if (currentInteractiveWindow === overlayWindow) currentInteractiveWindow = null
       } else if (onGameFocus) {
         // Main overlay is closed but PoE just refocused -- still need to resume
@@ -491,7 +588,7 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
       }
     }),
   )
-  OverlayController.events.on('moveresize', (ev) => {
+  windowTracker.events.on('moveresize', (ev) => {
     lastMoveResizeAt = Date.now()
     try {
       sendGameBounds(ev.width, ev.height)
@@ -537,10 +634,12 @@ export function retargetForGame(target: 1 | 2): void {
   hideOverlay()
   setPoeVersion(target)
   overlayAttachedVersion = target
-  OverlayController.setTargetTitles([GAME_TITLES[target]])
+  windowTracker.setTargetTitles([GAME_TITLES[target]])
   retargetWatchdog = setTimeout(() => {
     retargeting = false
     retargetWatchdog = null
+    // The retarget detach skipped its cleanup and no attach arrived: the target game isn't running.
+    setGameAttached(false)
   }, RETARGET_WATCHDOG_MS)
 }
 
@@ -557,6 +656,7 @@ export function showOverlay(): void {
   // Direct setOpacity(1) alone doesn't reset the closure flag, so the next hide/show cycle
   // from electron-overlay-window can re-zero the opacity.
   try {
+    if (traits.compositorFocus) setInteractive(true)
     overlayWindow.showInactive()
   } catch {}
   // If a persisting whiteboard is visible, raise the eval above it so the
@@ -567,7 +667,7 @@ export function showOverlay(): void {
     } catch {}
   }
   try {
-    const tb = OverlayController.targetBounds
+    const tb = windowTracker.targetBounds
     if (tb?.width) sendGameBounds(tb.width, tb.height)
     overlayWindow.webContents.send('poe-version', getPoeVersion())
     overlayWindow.webContents.send('overlay-show')
@@ -576,19 +676,37 @@ export function showOverlay(): void {
     console.error('[overlay] Error in showOverlay:', err)
   }
   overlayVisibilityListener?.(true)
+  if (traits.compositorFocus) {
+    if (exitTimer) clearTimeout(exitTimer)
+    exitTimer = null
+    setInteractive(true)
+    windowTracker.activateOverlay()
+  }
 }
 
 export function hideOverlay(): void {
   if (!overlayWindow || overlayWindow.isDestroyed() || !overlayVisible) return
   overlayVisible = false
   mouseOverPanel = false
+  if (traits.compositorFocus) {
+    interactiveLocked = false
+    currentInteractiveWindow = null
+    if (exitTimer) clearTimeout(exitTimer)
+    exitTimer = null
+    // Focus before removing the input region: otherwise pointer-follow-focus
+    // can activate the game outside our no-warp handoff.
+    windowTracker.focusTarget()
+    // X11 input-shape click-through is not enough: the compositor can still
+    // hit-test the mapped full-screen window on the next physical click.
+    unmapMainOverlay?.()
+  }
   try {
     overlayWindow.setIgnoreMouseEvents(true)
   } catch {}
   // Tell renderer to hide its content (don't call overlayWindow.hide() -
-  // OverlayController manages window visibility and would re-show it, causing flicker)
+  // The window tracker manages window visibility and would re-show it, causing flicker)
   overlayWindow.webContents.send('overlay-hide')
-  OverlayController.focusTarget()
+  if (!traits.compositorFocus) windowTracker.focusTarget()
   overlayVisibilityListener?.(false)
 }
 
@@ -635,12 +753,12 @@ export function setGameFocusHandlers(onFocus: () => void, onBlur: () => void): v
 }
 
 export function focusGameWindow(): void {
-  OverlayController.focusTarget()
+  windowTracker.focusTarget()
 }
 
 /** Check if PoE or the overlay is in a usable state (PoE focused, or overlay visible) */
 export function isGameActive(): boolean {
-  return OverlayController.targetHasFocus || overlayVisible
+  return windowTracker.targetHasFocus || overlayVisible
 }
 
 // Tracks which Scalpel windows currently have an editable element
@@ -690,7 +808,7 @@ export function isTypingInOverlay(): boolean {
 }
 
 function getOverlayDiagnostics(): Record<string, unknown> {
-  const tb = OverlayController.targetBounds
+  const tb = windowTracker.targetBounds
   const sf = ((): number => {
     try {
       if (tb?.width) {
@@ -704,7 +822,7 @@ function getOverlayDiagnostics(): Record<string, unknown> {
   return {
     overlayWindowCreated: overlayWindow !== null,
     overlayVisible,
-    targetHasFocus: OverlayController.targetHasFocus,
+    targetHasFocus: windowTracker.targetHasFocus,
     targetBounds: tb?.width ? { width: tb.width, height: tb.height } : null,
     targetDisplayScaleFactor: sf,
     attachedPoeVersion: getPoeVersion(),

@@ -1,4 +1,3 @@
-import { clipboard } from 'electron'
 import { getItemClasses } from '@shared/data/items/item-classes'
 import { MERCENARY_WARRANT_BASE_TYPE } from '@shared/data/trade/mercenary-warrants'
 import { vaalGemType } from '@shared/data/trade/vaal-gems'
@@ -140,6 +139,12 @@ const RUNE_SUFFIX = /\s*\((?:rune|added rune)\)\s*$/i
 // Display-only prefix on a vestigial item's base-type line ("Vestigial Simple Robe").
 const VESTIGIAL_PREFIX = /^Vestigial\s+/
 
+// Display-only tier prefix on a 3.30 Viscera name ("Lesser Pocked Leg", "Greater
+// Flaming Goat Hoof"). The base is the bare name: that is what the trade type list
+// carries (the prefixed form answers "Unknown item base type") and what item
+// filters name (BaseType == "Pocked Leg").
+const VISCERA_TIER_PREFIX = /^(?:Lesser|Greater)\s+/
+
 // Name prefix on a foulborn unique ("Foulborn Headhunter").
 const FOULBORN_PREFIX = /^Foulborn\s+/i
 
@@ -181,17 +186,15 @@ function scanMagicAffixNames(text: string): { prefix?: string; suffix?: string }
   return result
 }
 
-/**
- * Read the current clipboard and attempt to parse it as a PoE item.
- * Returns null if the clipboard doesn't look like a PoE item.
- */
-export function readItemFromClipboard(): PoeItem | null {
-  const text = clipboard.readText()
-  return parseItemText(text)
-}
+/** PoE1 3.30 prints a zero-width space in front of keyworded effect names
+ *  ("Grants Level 15 <U+200B>Blood Offering"). It is invisible, the trade stat
+ *  text has none, and `\s` does not cover it, so a line that keeps it matches no
+ *  stat. Built from the code point so the source carries no invisible glyph. */
+const ZERO_WIDTH_SPACE = String.fromCharCode(0x200b)
 
-export function parseItemText(text: string): PoeItem | null {
-  if (!text?.includes('--------')) return null
+export function parseItemText(rawText: string): PoeItem | null {
+  if (!rawText?.includes('--------')) return null
+  const text = rawText.split(ZERO_WIDTH_SPACE).join('')
 
   const sections = text.split('--------').map((s) => s.trim())
   if (sections.length < 2) return null
@@ -218,15 +221,17 @@ export function parseItemText(text: string): PoeItem | null {
   const itemClassLine = headerLines.find((l) => l.startsWith('Item Class:'))
   const rarityLine = headerLines.find((l) => l.startsWith('Rarity:'))
 
-  if (!itemClassLine || !rarityLine) return null
+  if (!itemClassLine) return null
 
   // Normalize variant class names to canonical forms
   const rawItemClass = itemClassLine.replace('Item Class:', '').trim()
   const itemClass = rawItemClass === 'DivinationCard' ? 'Divination Cards' : rawItemClass
-  const rarity = rarityLine.replace('Rarity:', '').trim() as ItemRarity
+  // 3.30 Viscera print no Rarity line at all: the name follows the class line
+  // directly. Trade lists them as rarity Normal, so that is what they parse as.
+  const rarity = (rarityLine ? rarityLine.replace('Rarity:', '').trim() : 'Normal') as ItemRarity
 
   // Name and base type follow rarity
-  const afterRarity = headerLines.slice(headerLines.indexOf(rarityLine) + 1)
+  const afterRarity = headerLines.slice(headerLines.indexOf(rarityLine ?? itemClassLine) + 1)
   const name = afterRarity[0] ?? ''
   // PoE2 uncut gems inline the gem level in the name: "Uncut Skill Gem (Level 20)".
   // Keep the suffix on `name` (bulk-exchange IDs are per-level, so we need the
@@ -280,6 +285,7 @@ export function parseItemText(text: string): PoeItem | null {
       rawBaseType
         .replace(/^Synthesised /, '')
         .replace(VESTIGIAL_PREFIX, '')
+        .replace(itemClass === 'Viscera' ? VISCERA_TIER_PREFIX : /(?:)/, '')
         .replace(keepBlight ? /(?:)/ : /^Blighted /i, '')
         .replace(keepBlight ? /(?:)/ : /^Blight-[Rr]avaged /i, ''),
       rarity as ItemRarity,
@@ -329,7 +335,10 @@ export function parseItemText(text: string): PoeItem | null {
   const mapPackSize = extractNum(allLines, 'Monster Pack Size:') ?? extractNum(allLines, 'Pack Size:')
   // PoE2 waystone-only property lines.
   const mapRevives = extractNum(allLines, 'Revives Available:')
-  const mapDropChance = extractNum(allLines, 'Waystone Drop Chance:')
+  // Trade key map_bonus in both games: PoE2 waystones print "Waystone Drop
+  // Chance:", and PoE1 maps print "Atlas Drops:" since 3.30 moved map-mod
+  // quantity there (the "Item Quantity:" line above is then quality alone).
+  const mapDropChance = extractNum(allLines, 'Waystone Drop Chance:') ?? extractNum(allLines, 'Atlas Drops:')
   const mapGold = extractNum(allLines, 'Gold Found:')
   // GGG relabeled these waystone properties: "Magic Monsters" -> "Monster Effectiveness",
   // "Rare Monsters" -> "Monster Rarity" (trade keys map_magic_monsters / map_rare_monsters
@@ -343,7 +352,9 @@ export function parseItemText(text: string): PoeItem | null {
         .trim()
         .replace(/^Foil\s+/i, '')
     : undefined
-  const mapMoreScarabs = extractNum(allLines, 'More Scarabs:')
+  // 3.30 replaced Scarabs with Threads; the line now reads "More Threads:" but trade
+  // still indexes it on pseudo_map_more_scarab_drops (#668). Old text kept as fallback.
+  const mapMoreScarabs = extractNum(allLines, 'More Threads:') ?? extractNum(allLines, 'More Scarabs:')
   const mapMoreCurrency = extractNum(allLines, 'More Currency:')
   const mapMoreMaps = extractNum(allLines, 'More Maps:')
   const mapMoreDivCards = extractNum(allLines, 'More Divination Cards:')
@@ -725,19 +736,38 @@ export function parseItemText(text: string): PoeItem | null {
       // by text length; dropFragmentDuplicates then discards every run that only
       // resolved through the loose substring fallbacks, so the extra candidates cannot
       // surface as duplicate rows.
-      const target = am.type === 'implicit' ? implicits : explicits
-      for (const line of stripped) target.push(line)
-      for (let start = 0; start < stripped.length; start++) {
-        for (let end = start + 2; end <= stripped.length; end++) {
-          target.push(stripped.slice(start, end).join('\n'))
-        }
-      }
+      pushLinesAndRuns(am.type === 'implicit' ? implicits : explicits, stripped)
     }
   }
+
+  // A Viscera's roll is an implicit (trade indexes it on implicit.* ids), but a
+  // plain copy prints it bare, with no "(implicit)" suffix and no header. The
+  // generic section scan only keeps lines shaped like "+N" / "N%", so it dropped
+  // value-less rolls ("Your Chaos Damage can Freeze") and bare-integer ones
+  // ("Reflects 467 Cold Damage to Melee Attackers") as flavour. The roll always
+  // sits in the section right after "Item Level:", so read it from there whole.
+  const visceraRoll = itemClass === 'Viscera' && advancedMods.length === 0 ? visceraRollLines(sections) : null
+  if (visceraRoll) {
+    explicits.length = 0
+    implicits.length = 0
+    pushLinesAndRuns(implicits, visceraRoll)
+  }
+  // Fallback when the item-level line isn't found (a non-English client): move
+  // whatever the section scan filed as explicits.
+  if (itemClass === 'Viscera' && explicits.length > 0) {
+    implicits.push(...explicits)
+    explicits.length = 0
+  }
+
+  // Unrevealed veiled affixes print as a bare "Veiled Prefix" / "Veiled Suffix" line.
+  // They are not stats: drop them from the explicits and flag the item, which trade
+  // filters with misc_filters.veiled (#693).
+  const veiled = removeVeiledLines(explicits)
 
   const itemSize = getItemSizes()[itemClass]
 
   return {
+    originalItemText: text,
     itemClass,
     rarity,
     name: isVaalGem ? vaalGemType(cleanName) : cleanName,
@@ -817,6 +847,7 @@ export function parseItemText(text: string): PoeItem | null {
     ...(monsterLevel != null ? { monsterLevel } : {}),
     ...(wingsRevealed != null ? { wingsRevealed, wingsTotal } : {}),
     ...(storedExperience != null ? { storedExperience } : {}),
+    ...(veiled ? { veiled } : {}),
     ...(logbookFactions.length > 0 ? { logbookFactions } : {}),
     ...(logbookBosses.length > 0 ? { logbookBosses } : {}),
     ...(atzoatlOpenRooms.length > 0 || atzoatlObstructedRooms.length > 0
@@ -963,9 +994,6 @@ function parseModSections(sections: string[], explicits: string[], implicits: st
     'Reward:',
     'One Handed',
     'Two Handed',
-    'Bow',
-    'Staff',
-    'Wand',
     'Talisman Tier:',
     'Map Tier:',
     'Cost & Reservation',
@@ -977,7 +1005,10 @@ function parseModSections(sections: string[], explicits: string[], implicits: st
   // picked as the explicit section.
   if (isCharm) skipPrefixes.push('Lasts ', 'Consumes ', 'Currently has ', 'Grants Immunity')
 
-  const skipSuffixes = ['--------']
+  // Whole-line skips. PoE1 prints a bare weapon-type line ("Bow", "Staff", "Wand")
+  // under the name; as prefixes these also ate real mods like "Bow Attacks fire 2
+  // additional Arrows", dropping them from the explicits (#697).
+  const skipSuffixes = ['--------', 'Bow', 'Staff', 'Wand']
 
   const isModLine = (line: string): boolean =>
     line.length > 0 &&
@@ -1074,6 +1105,52 @@ function parseModSections(sections: string[], explicits: string[], implicits: st
       break
     }
   }
+}
+
+/** Push each line, then every contiguous run of two or more lines joined by "\n".
+ *  The runs cover genuine multi-line stats and blocks that mix the two shapes
+ *  (#559); the matcher picks by text length and dropFragmentDuplicates discards
+ *  runs that only resolved through loose substring fallbacks. */
+function pushLinesAndRuns(target: string[], lines: string[]): void {
+  for (const line of lines) target.push(line)
+  for (let start = 0; start < lines.length; start++) {
+    for (let end = start + 2; end <= lines.length; end++) {
+      target.push(lines.slice(start, end).join('\n'))
+    }
+  }
+}
+
+const VISCERA_DESCRIPTION = /^Take this to the Wickerman\b/
+
+/** A plain-copy Viscera's roll lines: the section right after "Item Level:". The
+ *  layout is fixed (slot, optional requirements, item level, rolls, then a unique's
+ *  flavour text and the "Take this to the Wickerman" description), so the section
+ *  after the item level is the roll block whatever shape its lines have. Null when
+ *  that section is missing or is the description itself. */
+function visceraRollLines(sections: string[]): string[] | null {
+  const ilvlIdx = sections.findIndex((s) => s.split('\n').some((l) => l.trim().startsWith('Item Level:')))
+  if (ilvlIdx === -1 || ilvlIdx + 1 >= sections.length) return null
+  const lines = sections[ilvlIdx + 1]
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+  if (lines.length === 0 || VISCERA_DESCRIPTION.test(lines[0])) return null
+  return lines.map((l) => l.replace(/(\d+(?:\.\d+)?)\(\d+(?:\.\d+)?-\d+(?:\.\d+)?\)/g, '$1'))
+}
+
+const VEILED_LINE = /^Veiled (Prefix|Suffix)$/
+
+/** Remove "Veiled Prefix" / "Veiled Suffix" lines (including multi-line runs that
+ *  contain one) from `explicits` in place; true when any were present. */
+function removeVeiledLines(explicits: string[]): boolean {
+  let found = false
+  for (let i = explicits.length - 1; i >= 0; i--) {
+    if (explicits[i].split('\n').some((l) => VEILED_LINE.test(l))) {
+      explicits.splice(i, 1)
+      found = true
+    }
+  }
+  return found
 }
 
 /**

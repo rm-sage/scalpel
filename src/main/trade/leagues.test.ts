@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { AppSettings } from '@shared/types'
 import { ACTIVE_PROFILE_ID_KEY, LAST_PROFILE_ID_POE1_KEY, PROFILE_VERSION_KEY } from '../profiles/profile-settings'
 import { initProfileStore } from '../profiles/store'
-import { migrateLeague, parseLeagueList, refreshLeagues } from './leagues'
+import { leaguesUrl, migrateLeague, parseLeagueList, refreshLeagues, refreshLeaguesDetailed } from './leagues'
 
 describe('parseLeagueList', () => {
   it('keeps the pc realm and drops console duplicates for PoE1', () => {
@@ -42,6 +42,15 @@ describe('parseLeagueList', () => {
 })
 
 describe('migrateLeague', () => {
+  it.each([
+    'Limey Whelps (PL86569)',
+    'Hardcore Friends (PL12345)',
+    'Friends (PL12345) ',
+  ])('preserves private league %s when absent from the public list', (league) => {
+    expect(migrateLeague(league, ['Allflame', 'Hardcore Allflame', 'Standard', 'Hardcore'])).toBeNull()
+    expect(migrateLeague(league, [])).toBeNull()
+  })
+
   it('returns null when current league is still valid', () => {
     expect(migrateLeague('Mirage', ['Mirage', 'Hardcore Mirage', 'Standard', 'Hardcore'])).toBeNull()
     expect(migrateLeague('Standard', ['Mirage', 'Hardcore Mirage', 'Standard', 'Hardcore'])).toBeNull()
@@ -118,6 +127,30 @@ function makeFakeStore(initial: Record<string, unknown>): Store<AppSettings> {
 }
 
 describe('refreshLeagues', () => {
+  it.each([false, true])('preserves private leagues across refresh and reload (offline: %s)', async (offline) => {
+    const directory = mkdtempSync(join(tmpdir(), 'scalpel-league-profiles-'))
+    const profiles = initProfileStore(directory)
+    const poe1 = { ...profiles.createDefault(1), league: 'Limey Whelps (PL86569)' }
+    const poe2 = { ...profiles.createDefault(2), league: 'Friends (PL12345)' }
+    profiles.saveProfile(poe1)
+    profiles.saveProfile(poe2)
+    const store = makeFakeStore({
+      [ACTIVE_PROFILE_ID_KEY]: poe1.id,
+      poeVersion: 1,
+      leaguesPoe1: [],
+      leaguesPoe2: [],
+    })
+    const fetcher = async (): Promise<string[] | null> =>
+      offline ? null : ['Allflame', 'Hardcore Allflame', 'Standard', 'Hardcore']
+
+    const changed = await refreshLeagues(store, fetcher)
+
+    const reloaded = initProfileStore(directory)
+    expect(reloaded.getProfile(poe1.id)).toEqual(poe1)
+    expect(reloaded.getProfile(poe2.id)).toEqual(poe2)
+    expect(changed).not.toContain('activeProfile')
+  })
+
   it('persists fetched lists and migrates active profile league when poe1 is active', async () => {
     const profiles = initProfileStore(mkdtempSync(join(tmpdir(), 'scalpel-league-profiles-')))
     const poe1 = { ...profiles.createDefault(1), league: 'Mirage' }
@@ -227,6 +260,50 @@ describe('refreshLeagues', () => {
     expect(list.length).toBeGreaterThan(0)
   })
 
+  // The bundled list is only as new as the installed build. On league-launch day
+  // it still names the previous league, so letting a failed fetch fall back to it
+  // dragged a profile already on the new league back onto the dead one.
+  it('keeps the last fetched list and the profile league when a later fetch fails', async () => {
+    const profiles = initProfileStore(mkdtempSync(join(tmpdir(), 'scalpel-league-profiles-')))
+    const poe1 = { ...profiles.createDefault(1), league: 'League After The Bundle' }
+    profiles.saveProfile(poe1)
+    const fetchedEarlier = ['League After The Bundle', 'Hardcore League After The Bundle', 'Standard', 'Hardcore']
+    const store = makeFakeStore({
+      [ACTIVE_PROFILE_ID_KEY]: poe1.id,
+      [LAST_PROFILE_ID_POE1_KEY]: poe1.id,
+      poeVersion: 1,
+      leaguesPoe1: fetchedEarlier,
+      leaguesPoe2: [],
+    })
+    const fetcher = async (): Promise<string[] | null> => null
+
+    const changed = await refreshLeagues(store, fetcher)
+
+    expect(store.get('leaguesPoe1')).toEqual(fetchedEarlier)
+    expect(profiles.getProfile(poe1.id)?.league).toBe('League After The Bundle')
+    expect(changed).not.toContain('leaguesPoe1')
+    expect(changed).not.toContain('activeProfile')
+  })
+
+  it('does not migrate a profile against the bundled fallback on a first-run fetch failure', async () => {
+    const profiles = initProfileStore(mkdtempSync(join(tmpdir(), 'scalpel-league-profiles-')))
+    const poe1 = { ...profiles.createDefault(1), league: 'League After The Bundle' }
+    profiles.saveProfile(poe1)
+    const store = makeFakeStore({
+      [ACTIVE_PROFILE_ID_KEY]: poe1.id,
+      [LAST_PROFILE_ID_POE1_KEY]: poe1.id,
+      poeVersion: 1,
+      leaguesPoe1: [],
+      leaguesPoe2: [],
+    })
+    const fetcher = async (): Promise<string[] | null> => null
+
+    const changed = await refreshLeagues(store, fetcher)
+
+    expect(profiles.getProfile(poe1.id)?.league).toBe('League After The Bundle')
+    expect(changed).not.toContain('activeProfile')
+  })
+
   it('does not re-persist the list or rewrite the league when nothing changed', async () => {
     const profiles = initProfileStore(mkdtempSync(join(tmpdir(), 'scalpel-league-profiles-')))
     const poe1 = { ...profiles.createDefault(1), league: 'Mirage' }
@@ -282,5 +359,38 @@ describe('refreshLeagues', () => {
     expect(profiles.getProfile(poe1Hc.id)?.league).toBe('Hardcore Return of the Settlers')
     expect(profiles.getProfile(poe2Active.id)?.league).toBe('Fate of the Vaal')
     expect(changed).not.toContain('activeProfile')
+  })
+})
+
+describe('leaguesUrl', () => {
+  it('appends a per-minute cache-buster so Cloudflare edges go to origin', () => {
+    const t = Date.UTC(2026, 10, 29, 13, 0, 5)
+    expect(leaguesUrl(1, t)).toBe(`https://www.pathofexile.com/api/trade/data/leagues?_=${Math.floor(t / 60_000)}`)
+    expect(leaguesUrl(2, t)).toMatch(/\/api\/trade2\/data\/leagues\?_=\d+$/)
+  })
+
+  it('shares one URL within a minute and changes across minutes', () => {
+    const t = Date.UTC(2026, 10, 29, 13, 0, 0)
+    expect(leaguesUrl(1, t + 59_000)).toBe(leaguesUrl(1, t))
+    expect(leaguesUrl(1, t + 60_000)).not.toBe(leaguesUrl(1, t))
+  })
+})
+
+describe('refreshLeaguesDetailed', () => {
+  it('reports per-game fetch success so the UI can flag a failed refresh', async () => {
+    initProfileStore(mkdtempSync(join(tmpdir(), 'scalpel-league-profiles-')))
+    const store = makeFakeStore({ poeVersion: 1, leaguesPoe1: ['Allflame'], leaguesPoe2: [] })
+    const fetcher = async (v: 1 | 2): Promise<string[] | null> => (v === 1 ? null : ['Runes of Aldur', 'Standard'])
+
+    const result = await refreshLeaguesDetailed(store, fetcher, { force: true })
+
+    expect(result.fetched).toEqual({ poe1: false, poe2: true })
+    expect(store.get('leaguesPoe1')).toEqual(['Allflame'])
+  })
+
+  it('reports null when the cooldown skips the network', async () => {
+    const store = makeFakeStore({ leaguesFetchedAt: Date.now(), leaguesPoe1: [], leaguesPoe2: [] })
+    const result = await refreshLeaguesDetailed(store, async () => ['X'])
+    expect(result).toEqual({ changed: [], fetched: null })
   })
 })

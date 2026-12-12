@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { craftOfExileUrl, externalLinkUrl, ninjaLinkUrl, ninjaLeagueSegment } from './external-link'
+import {
+  craftOfExileUrl,
+  externalLinkUrl,
+  ninjaLinkUrl,
+  ninjaLeagueSegment,
+  ninjaUniqueDetailsUrl,
+} from './external-link'
 
 describe('externalLinkUrl', () => {
   it('uses baseType for Rare items (random name has no wiki page)', () => {
@@ -94,6 +100,14 @@ describe('ninjaLinkUrl', () => {
     expect(ninjaLinkUrl(headhunter, 1, 'Mirage', POE1_SLUGS)).toBe(
       'https://poe.ninja/poe1/economy/mirage/unique-accessories/headhunter-leather-belt',
     )
+  })
+
+  it('routes a Scrying Orb to /scrying-orbs/<bound area>, and hides it with no area', () => {
+    const orb = { name: 'Scrying Orb', baseType: 'Scrying Orb', rarity: 'Currency', itemClass: 'Stackable Currency' }
+    expect(ninjaLinkUrl({ ...orb, scryingArea: 'Sunken City' }, 1, 'Mirage', POE1_SLUGS)).toBe(
+      'https://poe.ninja/poe1/economy/mirage/scrying-orbs/sunken-city',
+    )
+    expect(ninjaLinkUrl(orb, 1, 'Mirage', POE1_SLUGS)).toBeNull()
   })
 
   it('strips apostrophes from the slug', () => {
@@ -290,6 +304,241 @@ describe('ninjaLinkUrl', () => {
     )
   })
 
+  it('routes PoE1 Wombgifts to /wombgifts/<slug>-<tier> by itemLevel bucket', () => {
+    const slugs = { ...POE1_SLUGS, Covens: 'covens' }
+    const womb = (itemLevel?: number) => ({
+      name: 'Ancient Wombgift',
+      baseType: 'Ancient Wombgift',
+      rarity: 'Normal',
+      itemClass: 'Wombgifts',
+      itemLevel,
+    })
+    expect(ninjaLinkUrl(womb(45), 1, 'Covens', slugs)).toBe(
+      'https://poe.ninja/poe1/economy/covens/wombgifts/ancient-wombgift-40',
+    )
+    expect(ninjaLinkUrl(womb(70), 1, 'Covens', slugs)).toBe(
+      'https://poe.ninja/poe1/economy/covens/wombgifts/ancient-wombgift-68',
+    )
+    expect(ninjaLinkUrl(womb(80), 1, 'Covens', slugs)).toBe(
+      'https://poe.ninja/poe1/economy/covens/wombgifts/ancient-wombgift-75',
+    )
+    expect(ninjaLinkUrl(womb(84), 1, 'Covens', slugs)).toBe(
+      'https://poe.ninja/poe1/economy/covens/wombgifts/ancient-wombgift-84',
+    )
+    expect(ninjaLinkUrl(womb(undefined), 1, 'Covens', slugs)).toBe(
+      'https://poe.ninja/poe1/economy/covens/wombgifts/ancient-wombgift-84',
+    )
+  })
+
+  it('routes PoE1 Viscera items (both Unique and Normal) to /viscera/<slug>', () => {
+    const slugs = { ...POE1_SLUGS, Covens: 'covens' }
+    expect(
+      ninjaLinkUrl(
+        { name: "Coven Queen's Crown", baseType: 'Head', rarity: 'Unique', itemClass: 'Viscera' },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/viscera/coven-queens-crown-head')
+    expect(
+      ninjaLinkUrl(
+        { name: "Greater King Crab's Claw", baseType: 'Upper Limb', rarity: 'Normal', itemClass: 'Viscera' },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/viscera/greater-king-crabs-claw')
+  })
+
+  it('routes PoE1 threads, astrolabes, enshrouding crystals, ducats, and wombgifts via fallback patterns', () => {
+    const slugs = { ...POE1_SLUGS, Covens: 'covens' }
+    expect(
+      ninjaLinkUrl(
+        { name: 'Abyss Thread', baseType: 'Abyss Thread', rarity: 'Normal', itemClass: 'Map Fragments' },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/threads/abyss-thread')
+    expect(
+      ninjaLinkUrl(
+        { name: 'Abyss Thread', baseType: 'Abyss Thread', rarity: 'Currency', itemClass: 'Stackable Currency' },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/threads/abyss-thread')
+    expect(
+      ninjaLinkUrl(
+        { name: 'Feral Astrolabe', baseType: 'Feral Astrolabe', rarity: 'Normal', itemClass: 'Map Fragments' },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/astrolabes/feral-astrolabe')
+    expect(
+      ninjaLinkUrl(
+        {
+          name: 'Afarud Enshrouding Crystal',
+          baseType: 'Afarud Enshrouding Crystal',
+          rarity: 'Currency',
+          itemClass: 'Stackable Currency',
+        },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/enshrouding-crystals/afarud-enshrouding-crystal')
+    expect(
+      ninjaLinkUrl(
+        { name: "Merrick's Ducat", baseType: "Merrick's Ducat", rarity: 'Currency', itemClass: 'Stackable Currency' },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/ducats/merricks-ducat')
+    expect(
+      ninjaLinkUrl(
+        { name: 'Ancient Wombgift', baseType: 'Ancient Wombgift', rarity: 'Normal', itemClass: 'Wombgifts' },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/wombgifts/ancient-wombgift-84')
+  })
+
+  it('prefers priceInfo.ninjaCategory in PoE1 when provided', () => {
+    const slugs = { ...POE1_SLUGS, Covens: 'covens' }
+    expect(
+      ninjaLinkUrl(
+        { name: 'Abyss Thread', baseType: 'Abyss Thread', rarity: 'Normal', itemClass: 'Map Fragments' },
+        1,
+        'Covens',
+        slugs,
+        { chaosValue: 4.5, divineValue: 0.03, ninjaCategory: 'threads' },
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/threads/abyss-thread')
+    expect(
+      ninjaLinkUrl(
+        {
+          name: 'Perfect Forest Tiger',
+          baseType: 'Perfect Forest Tiger',
+          rarity: 'Normal',
+          itemClass: 'Itemised Corpses',
+        },
+        1,
+        'Covens',
+        slugs,
+        { chaosValue: 10, divineValue: 0.07, ninjaCategory: 'corpses' },
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/corpses/perfect-forest-tiger')
+  })
+
+  it('routes ShrineBelt (Screams of the Desiccated) with sorted shrine buffs', () => {
+    const slugs = { ...POE1_SLUGS, Covens: 'covens' }
+    expect(
+      ninjaLinkUrl(
+        {
+          name: 'Screams of the Desiccated',
+          baseType: 'Leather Belt',
+          rarity: 'Unique',
+          itemClass: 'Belts',
+          explicits: [
+            'Players have Replenishing Shrine Buff while affected by no Flasks',
+            'Players have Echoing Shrine Buff while affected by no Flasks',
+            '+28 to Intelligence',
+          ],
+        },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/shrine-belts/screams-of-the-desiccated-echoing-replenishing')
+
+    expect(
+      ninjaLinkUrl(
+        {
+          name: 'Screams of the Desiccated',
+          baseType: 'Leather Belt',
+          rarity: 'Unique',
+          itemClass: 'Belts',
+          explicits: ['Players have Acceleration Shrine Buff while affected by no Flasks'],
+        },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/shrine-belts/screams-of-the-desiccated-acceleration')
+  })
+
+  it('routes ForbiddenJewel (Flame/Flesh) by allocated notable', () => {
+    const slugs = { ...POE1_SLUGS, Covens: 'covens' }
+    expect(
+      ninjaLinkUrl(
+        {
+          name: 'Forbidden Flame',
+          baseType: 'Crimson Jewel',
+          rarity: 'Unique',
+          itemClass: 'Jewels',
+          explicits: ['Allocates Profane Bloom if you have the matching modifier on Forbidden Flesh'],
+        },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/forbidden-jewels/forbidden-flame-profane-bloom')
+
+    expect(
+      ninjaLinkUrl(
+        {
+          name: 'Forbidden Flesh',
+          baseType: 'Cobalt Jewel',
+          rarity: 'Unique',
+          itemClass: 'Jewels',
+          explicits: ["Allocates Ngamahu, Flame's Advance if you have the matching modifier on Forbidden Flame"],
+        },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/forbidden-jewels/forbidden-flesh-ngamahu-flames-advance')
+  })
+
+  it('routes ImbuedGem by gem name and imbue support name', () => {
+    const slugs = { ...POE1_SLUGS, Covens: 'covens' }
+    expect(
+      ninjaLinkUrl(
+        {
+          name: 'Flame Surge',
+          baseType: 'Flame Surge',
+          rarity: 'Gem',
+          itemClass: 'Active Skill Gems',
+          gemLevel: 20,
+          quality: 20,
+          imbues: ['Supported by Level 1 Disempower'],
+        },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/imbued-gems/flame-surge-disempower')
+
+    expect(
+      ninjaLinkUrl(
+        {
+          name: 'Flame Surge',
+          baseType: 'Flame Surge',
+          rarity: 'Gem',
+          itemClass: 'Active Skill Gems',
+          imbues: ['Supported by Level 1 Added Cold Damage (imbued)'],
+        },
+        1,
+        'Covens',
+        slugs,
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/imbued-gems/flame-surge-added-cold-damage')
+  })
+
   it('routes skill gems to /skill-gems/<name>-<level>-<quality> with optional corrupt suffix', () => {
     const item = {
       name: 'Lightning Strike',
@@ -484,5 +733,37 @@ describe('ninjaLinkUrl', () => {
   it('returns null for unknown item classes', () => {
     const item = { name: 'Whatever', baseType: 'Whatever', rarity: 'Unique', itemClass: 'Hideout Decorations' }
     expect(ninjaLinkUrl(item, 1, 'Mirage', POE1_SLUGS)).toBeNull()
+  })
+})
+
+describe('ninjaUniqueDetailsUrl', () => {
+  it('builds the page from the type segment and ninja detailsId', () => {
+    expect(
+      ninjaUniqueDetailsUrl('Covens', { Covens: 'covens' }, 'UniqueAccessory', 'mageblood-4-flasks-heavy-belt'),
+    ).toBe('https://poe.ninja/poe1/economy/covens/unique-accessories/mageblood-4-flasks-heavy-belt')
+    expect(
+      ninjaUniqueDetailsUrl(
+        'Covens',
+        { Covens: 'covens' },
+        'Viscera',
+        'coven-queens-crown-to-maximum-number-of-spectres',
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/viscera/coven-queens-crown-to-maximum-number-of-spectres')
+    expect(
+      ninjaUniqueDetailsUrl(
+        'Covens',
+        { Covens: 'covens' },
+        'ShrineBelt',
+        'screams-of-the-desiccated-echoing-replenishing',
+      ),
+    ).toBe('https://poe.ninja/poe1/economy/covens/shrine-belts/screams-of-the-desiccated-echoing-replenishing')
+    expect(
+      ninjaUniqueDetailsUrl('Covens', { Covens: 'covens' }, 'ForbiddenJewel', 'forbidden-flame-profane-bloom'),
+    ).toBe('https://poe.ninja/poe1/economy/covens/forbidden-jewels/forbidden-flame-profane-bloom')
+  })
+
+  it('returns null for an unknown league or type', () => {
+    expect(ninjaUniqueDetailsUrl('Nope', { Covens: 'covens' }, 'UniqueArmour', 'x')).toBeNull()
+    expect(ninjaUniqueDetailsUrl('Covens', { Covens: 'covens' }, 'Currency', 'x')).toBeNull()
   })
 })

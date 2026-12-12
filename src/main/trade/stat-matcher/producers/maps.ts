@@ -64,6 +64,20 @@ export function buildMapFilters(
   const out: StatFilter[] = []
 
   if (itemInfo && itemInfo.itemClass === 'Maps' && itemInfo.rarity === 'Rare') {
+    // 3.30 moved what map mods add from Item Quantity to Atlas Drops (map_bonus,
+    // the key PoE2 waystones already use). A map that prints an Atlas Drops line
+    // keeps an Item Quantity line too, but it is the quality bonus alone, so it
+    // drops to opt-in rather than pricing the map on its chisels.
+    if (itemInfo.mapDropChance)
+      out.push({
+        id: 'map.map_bonus',
+        text: `Atlas Drops: +${itemInfo.mapDropChance}%`,
+        value: itemInfo.mapDropChance,
+        min: MAP_MIN(itemInfo.mapDropChance, pct),
+        max: null,
+        enabled: true,
+        type: 'map',
+      })
     if (itemInfo.mapQuantity)
       out.push({
         id: 'map.map_iiq',
@@ -71,7 +85,7 @@ export function buildMapFilters(
         value: itemInfo.mapQuantity,
         min: MAP_MIN(itemInfo.mapQuantity, pct),
         max: null,
-        enabled: true,
+        enabled: !itemInfo.mapDropChance,
         type: 'map',
       })
     if (itemInfo.mapRarity)
@@ -98,11 +112,12 @@ export function buildMapFilters(
         enabled: true,
         type: 'map',
       })
-    // More Scarabs/Currency/Maps/Div Cards are pseudo stats
+    // More Threads/Currency/Maps/Div Cards are pseudo stats. Threads replaced Scarabs
+    // in 3.30; trade kept the scarab id (and its "More Scarabs" label) for them (#668).
     if (itemInfo.mapMoreScarabs)
       out.push({
         id: 'pseudo.pseudo_map_more_scarab_drops',
-        text: `More Scarabs: +${itemInfo.mapMoreScarabs}%`,
+        text: `More Threads: +${itemInfo.mapMoreScarabs}%`,
         value: itemInfo.mapMoreScarabs,
         min: MAP_MIN(itemInfo.mapMoreScarabs, pct),
         max: null,
