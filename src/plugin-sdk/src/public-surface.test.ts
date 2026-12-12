@@ -87,8 +87,10 @@ const EXPECTED_SDK_EXPORTS = [
 const EXPECTED_CONTEXT_KEYS = [
   'captureGameWindow',
   'closeOverlay',
+  'isOverlayVisible',
   'copyAndEvaluateItem',
   'fetch',
+  'filter',
   'gameConfig',
   'getCurrentItem',
   'getCurrentZone',
@@ -144,7 +146,13 @@ function stubDeps(): PluginContextFactoryDeps {
       write: async () => ({ backupPath: null }),
       onChange: () => () => {},
     },
+    filter: {
+      read: async () => null,
+      moveBaseTypes: async () => ({ ok: true as const, moved: 0, skipped: [] }),
+      onChange: () => () => {},
+    },
     prices: {
+      getSkillPrice: async () => null,
       getPrices: async () => ({ prices: [], updatedAt: null }),
       refresh: async () => {},
       onChange: () => () => {},
@@ -165,6 +173,7 @@ function stubDeps(): PluginContextFactoryDeps {
     registerOverlay: () => {},
     openOverlay: () => {},
     closeOverlay: () => {},
+    isOverlayVisible: async () => false,
   }
 }
 

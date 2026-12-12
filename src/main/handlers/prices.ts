@@ -1,21 +1,25 @@
 import { ipcMain } from 'electron'
 import type Store from 'electron-store'
 import type { ExchangeDetails } from '@shared/contracts/exchange'
+import { IPC_CHANNELS } from '@shared/contracts/ipc'
+import type { UniqueTrackerDetails, UniqueTrackerQuery } from '@shared/contracts/unique-tracker'
 import divCardsData from '@shared/data/economy/div-cards.json'
 import { getItemClasses } from '@shared/data/items/item-classes'
 import uniqueInfoData from '@shared/data/items/unique-info.json'
 import { TRANSFIGURED_GEM_DISC } from '@shared/data/trade/transfigured-gems'
-import { ninjaSlug } from '@shared/external-link'
+import { ninjaSlug, ninjaUniqueDetailsUrl } from '@shared/external-link'
 import { defaultPoeItem } from '@shared/poe-item'
 import type { AppSettings, FilterBlock, FilterFile, PoeItem, SearchableItem } from '@shared/types'
 import { evaluateAndSend, preloadPriceCheck, runPriceCheck } from '../evaluation'
 import { findMatchingBlocks } from '../filter/matcher'
 import { getCurrentFilter, onFilterLoaded } from '../filter-state'
 import { getPoeVersion } from '../game-state'
+import { getManifest } from '../manifest'
 import { getProfileBackedSetting } from '../profiles/profile-settings'
 import { getBeastPrices } from '../trade/beast-prices'
 import { fetchExchangeDetails } from '../trade/exchange-details'
 import { loadIconCache } from '../trade/icon-cache'
+import { fetchUniqueTracker, resolveUniqueNinjaUrl } from '../trade/unique-tracker'
 import {
   fetchJson,
   getGemNames,
@@ -24,6 +28,7 @@ import {
   lookupBestUniquePrice,
   lookupDivCardPrice,
   lookupPrice,
+  lookupScryingOrbPrice,
   refreshPrices,
 } from '../trade/prices'
 
@@ -351,6 +356,10 @@ export async function resolveExchangeDetails(
   return deps.fetchDetails(version, league, ninjaType, ninjaSlug(name))
 }
 
+function uniqueDetailsUrl(league: string): (ninjaType: string, detailsId: string) => string | null {
+  return (ninjaType, detailsId) => ninjaUniqueDetailsUrl(league, getManifest().ninjaLeagues.poe1, ninjaType, detailsId)
+}
+
 export function register(store: Store<AppSettings>): void {
   // Serve the current version's runtime icon cache to the renderer on startup;
   // filled over time by harvestIcons() in trade.ts.
@@ -450,7 +459,12 @@ export function register(store: Store<AppSettings>): void {
     'sister-open-price-check',
     async (
       _event,
-      ref: { name: string; baseType?: string; category: 'base' | 'unique' | 'divination' | 'gem' | 'beast' },
+      ref: {
+        name: string
+        baseType?: string
+        category: 'base' | 'unique' | 'divination' | 'gem' | 'beast'
+        unidentified?: boolean
+      },
     ): Promise<void> => {
       const isUnique = ref.category === 'unique' || ref.category === 'beast'
       // For uniques, resolve the base type if the ref didn't carry one. Non-uniques use
@@ -490,6 +504,10 @@ export function register(store: Store<AppSettings>): void {
           name: isUnique ? ref.name : baseType,
           baseType,
           itemLevel: 0,
+          // A reward-drop unique arrives unidentified, and unid copies sell at their own
+          // price, so the search opens with the Unidentified chip on (#693). The name
+          // stays the real unique, which trade searches by name.
+          ...(isUnique && ref.unidentified ? { identified: false } : {}),
           ...gemDefaults,
         },
         getPoeVersion(),
@@ -514,6 +532,25 @@ export function register(store: Store<AppSettings>): void {
     },
   )
 
+  // Div Card Explorer: poe.ninja's Scrying Orb price per map area, keyed by the
+  // bare area name the renderer sent ("Dunes"). Same refresh-then-read shape as
+  // the div card batch above, so both read one price snapshot.
+  ipcMain.handle(
+    IPC_CHANNELS.PRICES.BATCH_LOOKUP_SCRYING_ORB,
+    async (
+      _event,
+      areas: string[],
+      league: string,
+    ): Promise<Record<string, { chaosValue: number; divineValue?: number } | null>> => {
+      await refreshPrices(league)
+      const result: Record<string, { chaosValue: number; divineValue?: number } | null> = {}
+      for (const area of areas) {
+        result[area] = lookupScryingOrbPrice(area) ?? null
+      }
+      return result
+    },
+  )
+
   // Bestiary regex tab. Lazy: only fires when that tab mounts or the user hits
   // Refresh, so sessions that never open it never pay the request. League is
   // read from the store here rather than passed by the renderer, matching
@@ -532,6 +569,33 @@ export function register(store: Store<AppSettings>): void {
       getNinjaType,
       fetchDetails: (version, lg, type, slug) => fetchExchangeDetails(version, lg, type, slug, fetchJson),
     })
+  })
+
+  // Price Tracker panel for PoE1 uniques >= 1 divine. PoE2's ninja has no
+  // stash history endpoint, so the panel is PoE1-only.
+  ipcMain.handle('unique-tracker', async (_event, query: UniqueTrackerQuery): Promise<UniqueTrackerDetails | null> => {
+    if (getPoeVersion() !== 1) return null
+    const league = getProfileBackedSetting(store, 'league')
+    await refreshPrices(league)
+    return fetchUniqueTracker(league, query, {
+      fetchJson,
+      getNinjaType,
+      detailsUrl: uniqueDetailsUrl(league),
+      chaosPerDivine: lookupPrice('Divine Orb', 'Divine Orb')?.chaosValue,
+      divineHistory: async () => {
+        const d = await fetchExchangeDetails(1, league, 'Currency', ninjaSlug('Divine Orb'), fetchJson)
+        return d?.pairs.find((p) => p.currency === 'chaos')?.history ?? []
+      },
+    })
+  })
+
+  // Exact poe.ninja page for a PoE1 unique, from ninja's own detailsId. The
+  // renderer falls back to its derived slug when this resolves null.
+  ipcMain.handle('ninja-unique-url', async (_event, query: UniqueTrackerQuery): Promise<string | null> => {
+    if (getPoeVersion() !== 1) return null
+    const league = getProfileBackedSetting(store, 'league')
+    await refreshPrices(league)
+    return resolveUniqueNinjaUrl(league, query, { fetchJson, getNinjaType, detailsUrl: uniqueDetailsUrl(league) })
   })
 
   ipcMain.handle('get-searchable-items', async (): Promise<SearchableItem[]> => {

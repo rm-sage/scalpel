@@ -1,12 +1,13 @@
 import type { MacroScope } from '../macro-scope'
 import type { ThemePalette } from '../theme/palette'
-import type { AppLocale, TradePriceOption, AdaptiveMode, AffixesPrechecked } from './core'
+import type { AppLocale, TradePriceOption, AdaptiveMode, AffixesPrechecked, TimelessSearch } from './core'
 import type { CheatSheetsSettings, OverlayAnchor } from './overlay'
 import type { RegexPreset } from './regex'
 import type { PoeProfile } from './profiles'
 import type { HideableTabKey } from './items'
 import type { GameVariant } from './game-variant'
 import type { RadialMenuSettings } from './radial'
+import type { StreamSettings } from './stream'
 
 export interface LegacyAppSettings {
   filterPathPoe1?: string
@@ -33,12 +34,14 @@ export interface AppSettings {
   priceCheckHotkey: string
   overlayOpacity: number
   overlayScale: number
+  /** Accessibility: multiplies every CSS font-size/line-height (see postcss.config.js). */
+  fontScale?: number
   openSide: 'both' | 'right' | 'left'
   closeOnClickOutside: boolean
   useCurrentZoneAreaLevel: boolean
   reloadOnSave: boolean
   updateChannel: 'stable' | 'beta' | 'experimental'
-  tradeStatus: 'securable' | 'online' | 'available'
+  tradeStatus: 'securable' | 'online' | 'available' | 'any'
   tradeCollapseListings?: boolean
   previewVolume?: number
   tradeDefaultListedTime?:
@@ -56,12 +59,18 @@ export interface AppSettings {
   priceCheckDefaultPercent: number
   tradeAffixesPrechecked: AffixesPrechecked
   tradePoe2CraftingReadyDefault?: boolean
+  /** PoE1: which Timeless Jewel chip a price check opens on. Default 'seed'. */
+  tradeTimelessSearch?: TimelessSearch
   tradeKeepUncheckedVisible?: boolean
+  /** Accessibility: render unchecked price-check rows at full opacity. */
+  tradeNoFadeUnchecked?: boolean
   tradeNeverAutoSearch?: boolean
   chatCommands: Array<{ hotkey: string; command: string; autoSubmit?: boolean; scope?: MacroScope }>
   appMacros: Array<{ action: string; hotkey: string; tag?: string; presetId?: string; scope?: MacroScope }>
   stashScrollEnabled: boolean
   stashScrollModifier?: 'Ctrl' | 'Shift' | 'Alt'
+  wheelClickEnabled?: boolean
+  wheelClickToggleKey?: 'CapsLock' | 'ScrollLock'
   poeVersion: GameVariant
   regexPresetsPoe1: RegexPreset[]
   regexPresetsPoe2: RegexPreset[]
@@ -90,6 +99,8 @@ export interface AppSettings {
   /** Radial menu ring config. Top-level (not profile-backed): the ring is a
    *  per-machine input preference, like plugin overlay geometry. */
   radialMenu?: RadialMenuSettings
+  /** Scalpel Stream (PoE2 streamer gear overlay). Per-machine, not profile-backed. */
+  stream?: StreamSettings
   onboardingCompleted: boolean
   onboardingStep?: string
   onboardingSelectedGames?: { poe1: boolean; poe2: boolean }

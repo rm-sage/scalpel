@@ -207,3 +207,30 @@ describe('buildMiscFilters sanctified chip (#597)', () => {
     expect(sanctifiedChip({ rarity: 'Magic', sanctified: true })).toMatchObject({ chipState: 'yes' })
   })
 })
+
+describe('buildMiscFilters twice-corrupted chip (#694)', () => {
+  const twiceChip = (
+    overrides: Partial<Parameters<typeof buildMiscFilters>[0]>,
+  ): ReturnType<typeof buildMiscFilters>[number] | undefined =>
+    buildMiscFilters({ ...baseInfo, itemClass: 'Rings', rarity: 'Unique', ...overrides }, undefined, []).find(
+      (f) => f.id === 'misc.twice_corrupted',
+    )
+
+  it('defaults to "no" on a once-corrupted item so twice-corrupted copies stay out', () => {
+    expect(twiceChip({ corrupted: true })).toMatchObject({ chipState: 'no', enabled: false, type: 'misc' })
+  })
+
+  it('defaults to "yes" on a twice-corrupted item', () => {
+    expect(twiceChip({ corrupted: true, twiceCorrupted: true })).toMatchObject({ chipState: 'yes' })
+  })
+
+  it('is absent on an uncorrupted item -- Corrupted: No already excludes twice-corrupted copies', () => {
+    expect(twiceChip({})).toBeUndefined()
+  })
+
+  it('sits right after the Corrupted chip', () => {
+    const info = { ...baseInfo, itemClass: 'Rings', rarity: 'Unique', corrupted: true }
+    const ids = buildMiscFilters(info, undefined, []).map((f) => f.id)
+    expect(ids.indexOf('misc.twice_corrupted')).toBe(ids.indexOf('misc.corrupted') + 1)
+  })
+})

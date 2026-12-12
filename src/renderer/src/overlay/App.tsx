@@ -60,12 +60,6 @@ interface ScalpelGlobal {
 const PANEL_WIDTH = 540
 const PANEL_TOP = 8
 
-/** How long the macro's pending-target ref stays armed before we drop it.
- *  Without this, a failed price-check (no overlay-data ever arrives) would
- *  leave the ref true and fire the wiki/poedb open on the user's NEXT
- *  unrelated price-check. 5s is well past a normal round-trip. */
-const EXTERNAL_LINK_PENDING_TTL_MS = 5000
-
 export default function App(): JSX.Element {
   const [view, setView] = useState<View>('idle')
   // External requests to focus a specific settings tab (e.g. cheat-sheets
@@ -112,17 +106,12 @@ export default function App(): JSX.Element {
   // the next overlay-data arrival so that drill-down synth items don't invalidate
   // the tier sister freeze (real hotkey arrivals will, since they leave it false).
   const drillDownPendingRef = useRef(false)
-  const externalLinkPendingRef = useRef<ExternalLinkTarget | null>(null)
-  const externalLinkPendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // Mirror of poeVersion state for IPC listeners that capture a stale closure.
-  const poeVersionRef = useRef<1 | 2 | null>(null)
   const [auditBlockIndex, setAuditBlockIndex] = useState<number | null>(null)
   const contentRef = useRef<HTMLDivElement>(null)
 
   // PoE version detection. `features` is the single source of truth for UI
   // divergence between PoE1 and PoE2 -- prefer it over branching on poeVersion.
   const [poeVersion, setPoeVersion] = useState<1 | 2 | null>(null)
-  poeVersionRef.current = poeVersion
   const features = getGameFeatures(poeVersion)
 
   // Swap the per-version icon CDN sheet into the shared iconMap whenever the
@@ -358,26 +347,6 @@ export default function App(): JSX.Element {
           // ('no-item', 'no-filter') since the user explicitly surfaced an item.
           setView((prev) => (prev === 'idle' || prev === 'no-item' || prev === 'no-filter' ? 'item' : prev))
         }
-
-        // Wiki / PoEDB app-macro: hotkey set this flag, then triggered a price-check.
-        // Now that we have item context, open the requested target in the system browser.
-        const pending = externalLinkPendingRef.current
-        if (pending) {
-          externalLinkPendingRef.current = null
-          if (externalLinkPendingTimerRef.current) clearTimeout(externalLinkPendingTimerRef.current)
-          const v = poeVersionRef.current
-          if (data.item?.name && v) window.api.openExternal(externalLinkUrl(pending, data.item, v))
-        }
-      }),
-      window.api.onOpenLinkPending((target) => {
-        externalLinkPendingRef.current = target
-        // TTL guard: drop the flag if no overlay-data arrives in time so a failed
-        // price-check doesn't open the link on the user's next unrelated price-check.
-        if (externalLinkPendingTimerRef.current) clearTimeout(externalLinkPendingTimerRef.current)
-        externalLinkPendingTimerRef.current = setTimeout(() => {
-          externalLinkPendingRef.current = null
-          externalLinkPendingTimerRef.current = null
-        }, EXTERNAL_LINK_PENDING_TTL_MS)
       }),
       window.api.onPriceCheck((data) => {
         setPriceCheckData({ ...data, _key: Date.now() } as typeof data & { _key: number })
@@ -424,7 +393,7 @@ export default function App(): JSX.Element {
       }),
       window.api.onGameBounds((bounds) => setGameBounds(bounds)),
       window.api.onSkipAnimation(() => {
-        if (animRef.current) animRef.current.style.animation = 'none'
+        if (panelRef.current) panelRef.current.style.animation = 'none'
       }),
       window.api.onSettingUpdated((key, value) => {
         setSettings((prev) => (prev ? { ...prev, [key]: value } : prev))
@@ -441,7 +410,6 @@ export default function App(): JSX.Element {
     return () => {
       for (const unsub of unsubs) unsub()
       unsubElevation()
-      if (externalLinkPendingTimerRef.current) clearTimeout(externalLinkPendingTimerRef.current)
     }
   }, [])
 
@@ -503,7 +471,6 @@ export default function App(): JSX.Element {
   wasHiddenRef.current = isHidden
 
   const panelRef = useRef<HTMLDivElement>(null)
-  const animRef = useRef<HTMLDivElement>(null)
 
   // Report the panel's actual visual bounding rect to the main process for click-through
   // hit testing. Using getBoundingClientRect on the wrapper (which has the CSS transform)
@@ -559,8 +526,8 @@ export default function App(): JSX.Element {
 
   // Suppress slide-in animation when cursorSide changes due to a snap
   useLayoutEffect(() => {
-    if (skipAnimRef.current && animRef.current) {
-      animRef.current.style.animation = 'none'
+    if (skipAnimRef.current && panelRef.current) {
+      panelRef.current.style.animation = 'none'
       skipAnimRef.current = false
     }
   }, [cursorSide, dragOffset])
@@ -578,12 +545,13 @@ export default function App(): JSX.Element {
     const scaleStr = settings?.overlayScale && settings.overlayScale !== 1 ? ` scale(${settings.overlayScale})` : ''
     const setTranslate = (el: HTMLElement | null, x: number, y: number): void => {
       if (!el) return
-      el.style.transform = `translate(${x}px, ${y}px)${scaleStr}`
+      // Zoom already sizes the main panel. The sister panels still need their scale transform during drag and snap.
+      el.style.transform = `translate(${x}px, ${y}px)${el === wrapperRef.current ? '' : scaleStr}`
     }
     const resetToIdentity = (el: HTMLElement | null): void => {
       if (!el) return
       el.style.transition = ''
-      el.style.transform = `translate(0px, 0px)${scaleStr}`
+      setTranslate(el, 0, 0)
     }
     let dragStarted = false
     const onMove = (ev: MouseEvent): void => {
@@ -784,6 +752,24 @@ export default function App(): JSX.Element {
     const leagueSlugMap = getManifest().ninjaLeagues[poeVersion === 1 ? 'poe1' : 'poe2']
     const url = ninjaLinkUrl(item, poeVersion, settings.activeProfile.league, leagueSlugMap, priceInfo)
     if (!url) return undefined
+    // PoE1 uniques and Viscera: ninja splits many into variant pages (Foulborn
+    // mutations, "4 Flasks", links, Viscera implicits) the derived slug can't
+    // name, so ask main for the line's own detailsId and keep the derived URL
+    // as the fallback.
+    if (poeVersion === 1 && ((item.rarity === 'Unique' && item.identified) || item.itemClass === 'Viscera')) {
+      return () => {
+        const query = {
+          name: item.name,
+          baseType: item.baseType,
+          modText: [...item.implicits, ...item.explicits],
+          linkedSockets: item.linkedSockets,
+        }
+        window.api
+          .ninjaUniqueUrl(query)
+          .catch(() => null)
+          .then((exact) => window.api.openExternal(exact ?? url))
+      }
+    }
     return () => window.api.openExternal(url)
   }
 
@@ -842,41 +828,38 @@ export default function App(): JSX.Element {
           style={{
             top: PANEL_TOP,
             left: basePanelLeft ?? 0,
-            width: PANEL_WIDTH,
+            // The right mount uses the unscaled width. Offset the width difference to keep the right edge anchored.
+            marginLeft: cursorSide === 'left' ? 0 : PANEL_WIDTH * (1 - overlayScale),
+            width: PANEL_WIDTH * overlayScale,
             display: isHidden ? 'none' : 'block',
-            transform: `translate(${dragOffset.x}px, ${dragOffset.y}px)${settings?.overlayScale && settings.overlayScale !== 1 ? ` scale(${settings.overlayScale})` : ''}`,
-            transformOrigin: cursorSide === 'left' ? 'top left' : 'top right',
+            transform: `translate(${dragOffset.x}px, ${dragOffset.y}px)`,
           }}
         >
-          <div
-            ref={animRef}
-            key={isHidden ? 'hidden' : `show-${showCountRef.current}`}
-            style={{
-              animation:
-                isHidden || showAnimDone.current || skipAnimRef.current
-                  ? 'none'
-                  : closing
-                    ? isMounted
-                      ? cursorSide === 'left'
-                        ? 'panel-slide-out-left 0.15s ease-in both'
-                        : 'panel-slide-out 0.15s ease-in both'
-                      : 'panel-fade-out 0.15s ease-in both'
-                    : isMounted
-                      ? cursorSide === 'left'
-                        ? 'panel-slide-in-left 0.2s ease-out both'
-                        : 'panel-slide-in 0.2s ease-out both'
-                      : 'panel-fade-in 0.15s ease-out both',
-              width: PANEL_WIDTH,
-            }}
-            onMouseEnter={() => {
-              showAnimDone.current = true
-              if (animRef.current) animRef.current.style.animation = 'none'
-            }}
-          >
+          {/* Size content at its final scale before Chromium animates the panel (#337). */}
+          <div style={{ zoom: overlayScale, width: PANEL_WIDTH }}>
             <div
               ref={panelRef}
+              key={isHidden ? 'hidden' : `show-${showCountRef.current}`}
               className="bg-bg flex flex-col overflow-hidden border-t border-b border-border"
+              onMouseEnter={() => {
+                showAnimDone.current = true
+                if (panelRef.current) panelRef.current.style.animation = 'none'
+              }}
               style={{
+                animation:
+                  isHidden || showAnimDone.current || skipAnimRef.current
+                    ? 'none'
+                    : closing
+                      ? isMounted
+                        ? cursorSide === 'left'
+                          ? 'panel-slide-out-left 0.15s ease-in both'
+                          : 'panel-slide-out 0.15s ease-in both'
+                        : 'panel-fade-out 0.15s ease-in both'
+                      : isMounted
+                        ? cursorSide === 'left'
+                          ? 'panel-slide-in-left 0.2s ease-out'
+                          : 'panel-slide-in 0.2s ease-out'
+                        : 'panel-fade-in 0.15s ease-out',
                 width: PANEL_WIDTH,
                 maxHeight: gameBounds
                   ? (gameBounds.gameHeight - PANEL_TOP * 2 - 23) / (settings?.overlayScale ?? 1)
@@ -902,6 +885,7 @@ export default function App(): JSX.Element {
               />
 
               <UpdateBanner
+                platform={settings?.platform}
                 updateVersion={updateVersion}
                 updateProgress={updateProgress}
                 updateReady={updateReady}

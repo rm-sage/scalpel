@@ -72,6 +72,8 @@ export interface AdvancedMod {
 }
 
 export interface PoeItem {
+  /** In-game copy for this inspection, including the original modifier headers and rolls. */
+  originalItemText?: string
   itemClass: string
   rarity: ItemRarity
   name: string
@@ -139,6 +141,8 @@ export interface PoeItem {
   mapMoreDivCards?: number
   mapReward?: string
   mapRevives?: number
+  /** Trade key map_bonus: "Waystone Drop Chance" on PoE2 waystones, "Atlas Drops"
+   *  on PoE1 maps (3.30+). */
   mapDropChance?: number
   mapGold?: number
   mapMagicMonsters?: number
@@ -164,6 +168,8 @@ export interface PoeItem {
   atzoatlRooms?: string[]
   atzoatlOpenCount?: number
   storedExperience?: number
+  /** Has an unrevealed Betrayal veiled affix (a "Veiled Prefix" / "Veiled Suffix" line) (#693). */
+  veiled?: boolean
   ultimatumChallenge?: string
   ultimatumRewardText?: string
   ultimatumRequired?: string

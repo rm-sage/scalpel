@@ -5,6 +5,7 @@ import { DEFAULT_MAP_STATE, sanitizeMapState, type MapStateSettings } from '@sha
 import { buildMapRegex } from './regex-engine'
 import { buildMapStateRegex } from './map-state-regex'
 import { buildQualifierRegex, QUALIFIERS, QUALIFIER_GROUPS, type QualifierValues } from './Qualifiers'
+import { formatRewards, rankMapRewards, rewardTargets } from './map-reward-plan'
 import {
   AddOne,
   Forbid,
@@ -17,13 +18,32 @@ import {
   Search,
   CloseSmall,
 } from '@icon-park/react'
-import { TAB_COLORS, RegexCheckbox, loadSet, loadStorage, useRegexKey } from './mapmods-helpers'
+import {
+  AFFIX_BADGES,
+  ROW_LABEL_CLASS,
+  TAB_COLORS,
+  RegexCheckbox,
+  loadSet,
+  loadStorage,
+  useRegexKey,
+} from './mapmods-helpers'
 import { FilterChip } from '../../components/primitives/FilterChip'
 import { PoeReImportPanel } from './PoeReImportPanel'
 import poereIconTight from '../../assets/other/poere-logo-tight.svg'
 import { TradeResults } from './TradeResults'
 import { MAP_TIER_ICONS, ORIGINATOR_TIER_ICONS, TierPicker } from './TierPicker'
 import { ModList } from './ModList'
+import {
+  DEFAULT_MAP_MOD_GROUPING,
+  groupMapMods,
+  orderGroupsByReward,
+  parseMapModGrouping,
+  serializeMapModGrouping,
+  toggleMapModGrouping,
+  withAffixKeys,
+  type MapModGroup,
+  type MapModGrouping,
+} from './map-mod-groups'
 import { ScrubInput } from '../../components/primitives/ScrubInput'
 import { generatePresetTags } from './preset-tags'
 import { InfoChip } from '../../shared/InfoChip'
@@ -65,8 +85,13 @@ export const MapsGenerator = forwardRef<GeneratorHandle, GeneratorProps>(functio
   const [mapState, setMapState] = useState<MapStateSettings>(() =>
     loadStorage(key('map-state'), DEFAULT_MAP_STATE, (s) => sanitizeMapState(JSON.parse(s))),
   )
-  const [optimizeNumbers, setOptimizeNumbers] = useState(() => loadStorage(key('optimize'), true, (s) => s !== 'false'))
+  const [optimizeNumbers, setOptimizeNumbers] = useState(() =>
+    loadStorage(key('optimize'), false, (s) => s !== 'false'),
+  )
   const [showNightmare, setShowNightmare] = useState(() => loadStorage(key('nightmare'), false, (s) => s === 'true'))
+  const [grouping, setGrouping] = useState<MapModGrouping>(() =>
+    loadStorage(key('map-grouping'), DEFAULT_MAP_MOD_GROUPING, parseMapModGrouping),
+  )
 
   useEffect(() => {
     localStorage.setItem(key('map-avoid'), JSON.stringify([...avoid]))
@@ -87,8 +112,17 @@ export const MapsGenerator = forwardRef<GeneratorHandle, GeneratorProps>(functio
     localStorage.setItem(key('nightmare'), String(showNightmare))
   }, [showNightmare, key])
   useEffect(() => {
+    localStorage.setItem(key('map-grouping'), serializeMapModGrouping(grouping))
+  }, [grouping, key])
+  useEffect(() => {
     localStorage.setItem(key('optimize'), String(optimizeNumbers))
   }, [optimizeNumbers, key])
+  // Avoid/Want view preference, shared by both lists: order mods by map reward
+  // within the current grouping.
+  const [sortByReward, setSortByReward] = useState(() => loadStorage(key('reward-sort'), false, (s) => s === 'true'))
+  useEffect(() => {
+    localStorage.setItem(key('reward-sort'), String(sortByReward))
+  }, [sortByReward, key])
 
   // ---- Ephemeral UI state --------------------------------------------------
   const [panel, setPanel] = useState<MapsPanel>(null)
@@ -109,10 +143,10 @@ export const MapsGenerator = forwardRef<GeneratorHandle, GeneratorProps>(functio
   const [search, setSearch] = useState('')
   const [showAllTiers, setShowAllTiers] = useState(false)
   const [avoidCollapsed, setAvoidCollapsed] = useState<Set<string>>(
-    new Set(['dangerous', 'annoying', 'mild', 'harmless', 'beneficial']),
+    new Set(withAffixKeys(['dangerous', 'annoying', 'mild', 'harmless', 'beneficial'])),
   )
   const [wantCollapsed, setWantCollapsed] = useState<Set<string>>(
-    new Set(['nightmare', 'lethal', 'dangerous', 'annoying', 'mild', 'harmless']),
+    new Set(withAffixKeys(['nightmare', 'lethal', 'dangerous', 'annoying', 'mild', 'harmless'])),
   )
   const [qualCollapsed, setQualCollapsed] = useState<Set<string>>(
     () => new Set(QUALIFIER_GROUPS.filter((g) => !g.defaultOpen).map((g) => g.label)),
@@ -134,8 +168,10 @@ export const MapsGenerator = forwardRef<GeneratorHandle, GeneratorProps>(functio
   const setSelected = tab === 'avoid' ? setAvoid : setWant
 
   const visibleMods = MAP_MODS.filter((m) => {
-    if (!showNightmare && m.nightmare) return false
-    if (search && !m.text.toLowerCase().includes(search.toLowerCase())) return false
+    // Hiding Nightmare mods never hides a checked one: it still feeds the regex and
+    // the tab count, so it stays listed where it can be seen and unchecked.
+    if (!showNightmare && m.nightmare && !selected.has(m.id)) return false
+    if (search && !`${m.text} ${formatRewards(m.rewards)}`.toLowerCase().includes(search.toLowerCase())) return false
     return true
   })
 
@@ -143,7 +179,7 @@ export const MapsGenerator = forwardRef<GeneratorHandle, GeneratorProps>(functio
   const WANT_PRIORITY = new Set([583869527, -683043845, -1647756153]) // magic monsters, rare monsters, rare+modifier
 
   const nonNightmareMods = visibleMods.filter((m) => !m.nightmare || NIGHTMARE_REGROUPED.has(m.id))
-  const nightmareMods = showNightmare ? visibleMods.filter((m) => m.nightmare && !NIGHTMARE_REGROUPED.has(m.id)) : []
+  const nightmareMods = visibleMods.filter((m) => m.nightmare && !NIGHTMARE_REGROUPED.has(m.id))
 
   const regularGroups = dangerOrder
     .map((danger) => {
@@ -166,7 +202,19 @@ export const MapsGenerator = forwardRef<GeneratorHandle, GeneratorProps>(functio
         ]
       : []
 
-  const grouped = tab === 'want' ? [...regularGroups, ...nightmareGroup] : [...nightmareGroup, ...regularGroups]
+  const targets = rewardTargets(qualifiers)
+  const dangerGrouped = tab === 'want' ? [...regularGroups, ...nightmareGroup] : [...nightmareGroup, ...regularGroups]
+  // Sort by reward orders rows inside whatever grouping is on, so a lethal mod still
+  // reads as lethal; with no grouping it is the one global "Sorted by Rewards" ranking.
+  const ungrouped = !grouping.danger && !grouping.affix
+  const grouped: MapModGroup[] = !sortByReward
+    ? groupMapMods(dangerGrouped, grouping)
+    : ungrouped
+      ? rankMapRewards(
+          dangerGrouped.flatMap((g) => g.mods),
+          targets,
+        ).map((g) => ({ ...g, color: TAB_COLORS.qualifiers }))
+      : orderGroupsByReward(groupMapMods(dangerGrouped, grouping), targets)
 
   const avoidMods = MAP_MODS.filter((m) => avoid.has(m.id))
   const wantMods = MAP_MODS.filter((m) => want.has(m.id))
@@ -279,6 +327,13 @@ export const MapsGenerator = forwardRef<GeneratorHandle, GeneratorProps>(functio
   }
   const toggle = (id: string | number): void => {
     const numId = typeof id === 'string' ? Number(id) : id
+    const opposite = tab === 'avoid' ? want : avoid
+    if (!selected.has(numId) && opposite.has(numId)) {
+      const next = new Set(opposite)
+      next.delete(numId)
+      const setOpposite = tab === 'avoid' ? setWant : setAvoid
+      setOpposite(next)
+    }
     setSelected((prev) => {
       const next = new Set(prev)
       if (next.has(numId)) next.delete(numId)
@@ -341,7 +396,12 @@ export const MapsGenerator = forwardRef<GeneratorHandle, GeneratorProps>(functio
         {/* Search input drawer */}
         <div
           className="overflow-hidden transition-all duration-150"
-          style={{ maxHeight: searchOpen ? 40 : 0, marginTop: searchOpen ? 8 : 0, opacity: searchOpen ? 1 : 0 }}
+          style={{
+            maxHeight: searchOpen ? 40 : 0,
+            marginTop: searchOpen ? 8 : 0,
+            opacity: searchOpen ? 1 : 0,
+            visibility: searchOpen ? 'visible' : 'hidden',
+          }}
         >
           <div className="relative">
             <input
@@ -397,12 +457,16 @@ export const MapsGenerator = forwardRef<GeneratorHandle, GeneratorProps>(functio
         avoid={avoid}
         want={want}
         qualifierCount={qualifierCount}
+        sortByReward={sortByReward}
+        setSortByReward={setSortByReward}
         showTradeResults={showTradeResults}
         optimizeNumbers={optimizeNumbers}
         setOptimizeNumbers={setOptimizeNumbers}
         setQualifiers={setQualifiers}
         showNightmare={showNightmare}
         setShowNightmare={setShowNightmare}
+        grouping={grouping}
+        setGrouping={setGrouping}
         wantMode={wantMode}
         setWantMode={setWantMode}
         qualifiers={qualifiers}
@@ -446,12 +510,16 @@ interface MapsGeneratorBodyProps {
   avoid: Set<number>
   want: Set<number>
   qualifierCount: number
+  sortByReward: boolean
+  setSortByReward: React.Dispatch<React.SetStateAction<boolean>>
   showTradeResults: boolean
   optimizeNumbers: boolean
   setOptimizeNumbers: React.Dispatch<React.SetStateAction<boolean>>
   setQualifiers: React.Dispatch<React.SetStateAction<QualifierValues>>
   showNightmare: boolean
   setShowNightmare: React.Dispatch<React.SetStateAction<boolean>>
+  grouping: MapModGrouping
+  setGrouping: React.Dispatch<React.SetStateAction<MapModGrouping>>
   wantMode: WantMode
   setWantMode: React.Dispatch<React.SetStateAction<WantMode>>
   qualifiers: QualifierValues
@@ -460,7 +528,7 @@ interface MapsGeneratorBodyProps {
   search: string
   qualCollapsed: Set<string>
   setQualCollapsed: React.Dispatch<React.SetStateAction<Set<string>>>
-  grouped: Array<{ mods: typeof MAP_MODS; label: string; color: string; key: string; danger: Danger }>
+  grouped: MapModGroup[]
   selected: Set<number>
   collapsed: Set<string>
   toggle: (id: string | number) => void
@@ -474,12 +542,16 @@ function MapsGeneratorBody({
   avoid,
   want,
   qualifierCount,
+  sortByReward,
+  setSortByReward,
   showTradeResults,
   optimizeNumbers,
   setOptimizeNumbers,
   setQualifiers,
   showNightmare,
   setShowNightmare,
+  grouping,
+  setGrouping,
   wantMode,
   setWantMode,
   qualifiers,
@@ -551,17 +623,17 @@ function MapsGeneratorBody({
 
       {!showTradeResults && tab === 'qualifiers' && (
         <div
-          className="flex items-center gap-[6px] px-3 py-[6px] border-b border-border"
+          className="flex flex-wrap items-center gap-[6px] px-3 py-[6px] border-b border-border"
           style={{ background: 'var(--bg-solid)' }}
         >
           <FilterChip
-            label="Regular"
+            label="Exact"
             active={!optimizeNumbers}
             onClick={() => setOptimizeNumbers(false)}
             color={TAB_COLORS.qualifiers}
           />
           <FilterChip
-            label="Optimized"
+            label="Round down to 10s"
             active={optimizeNumbers}
             onClick={() => {
               setOptimizeNumbers(true)
@@ -579,47 +651,17 @@ function MapsGeneratorBody({
         </div>
       )}
 
-      {!showTradeResults && tab === 'avoid' && (
-        <div
-          className="flex items-center justify-center gap-[6px] px-3 py-[6px] border-b border-border"
-          style={{ background: 'var(--bg-solid)' }}
-        >
-          <FilterChip
-            label="Show Nightmare mods"
-            active={showNightmare}
-            onClick={() => setShowNightmare((v) => !v)}
-            color={TAB_COLORS.avoid}
-          />
-        </div>
-      )}
-
-      {!showTradeResults && tab === 'want' && (
-        <div
-          className="flex items-center gap-[6px] px-3 py-[6px] border-b border-border"
-          style={{ background: 'var(--bg-solid)' }}
-        >
-          <div className="flex-1" />
-          <FilterChip
-            label="Show Nightmare mods"
-            active={showNightmare}
-            onClick={() => setShowNightmare((v) => !v)}
-            color={TAB_COLORS.avoid}
-          />
-          <div className="flex-1 flex justify-end gap-[6px]">
-            <FilterChip
-              label="Any"
-              active={wantMode === 'any'}
-              onClick={() => setWantMode('any')}
-              color={TAB_COLORS.want}
-            />
-            <FilterChip
-              label="All"
-              active={wantMode === 'all'}
-              onClick={() => setWantMode('all')}
-              color={TAB_COLORS.want}
-            />
-          </div>
-        </div>
+      {!showTradeResults && (tab === 'avoid' || tab === 'want') && (
+        <ModListToolbar
+          grouping={grouping}
+          setGrouping={setGrouping}
+          sortByReward={sortByReward}
+          setSortByReward={setSortByReward}
+          showNightmare={showNightmare}
+          setShowNightmare={setShowNightmare}
+          wantMode={tab === 'want' ? wantMode : undefined}
+          setWantMode={setWantMode}
+        />
       )}
 
       {!showTradeResults && tab === 'qualifiers' && (
@@ -663,7 +705,7 @@ function MapsGeneratorBody({
                       style={{ marginTop: 1, marginLeft: -2 }}
                     />
                   )}
-                  <span className="text-[10px] uppercase tracking-wider font-bold flex-1 text-text">{group.label}</span>
+                  <span className="text-[11px] uppercase tracking-wider font-bold flex-1 text-text">{group.label}</span>
                   {activeInGroup > 0 && (
                     <InfoChip color={TAB_COLORS.qualifiers}>
                       <span className="font-bold">{activeInGroup}</span>
@@ -695,17 +737,12 @@ function MapsGeneratorBody({
                           qualifiers[q.id] != null && qualifiers[q.id]! > 0 ? 'rgba(129,199,132,0.08)' : zebraRowBg(qi),
                       }}
                     >
-                      <span
-                        className="text-[11px] flex-1"
-                        style={{
-                          color: qualifiers[q.id] != null && qualifiers[q.id]! > 0 ? 'var(--text)' : 'var(--text-dim)',
-                        }}
-                      >
-                        {q.label}
-                      </span>
+                      <span className={`${ROW_LABEL_CLASS} flex-1`}>{q.label}</span>
                       <ScrubInput
                         value={qualifiers[q.id] ?? null}
                         placeholder="--"
+                        max={999}
+                        suffix={qualifiers[q.id] ? '%' : ''}
                         step={optimizeNumbers ? 10 : 1}
                         onChange={(val) => {
                           const snapped =
@@ -736,7 +773,11 @@ function MapsGeneratorBody({
             mods: mods.map((m) => ({
               id: m.id,
               text: m.text,
-              badge: m.nightmare ? { label: 'NM', color: TAB_COLORS.avoid } : undefined,
+              detail: formatRewards(m.rewards),
+              badges: [
+                ...(m.nightmare ? [{ label: 'NM', color: TAB_COLORS.nightmare, title: 'Nightmare mod' }] : []),
+                AFFIX_BADGES[m.affix],
+              ],
             })),
           }))}
           selected={selected as Set<string | number>}
@@ -785,7 +826,7 @@ function MapStateGroup({ mapState, setMapState, collapsed, setQualCollapsed }: M
           })
         }
       >
-        <span className="text-[10px] uppercase tracking-wider font-bold flex-1 text-text">Map State</span>
+        <span className="text-[11px] uppercase tracking-wider font-bold flex-1 text-text">Map State</span>
         {activeCount > 0 && (
           <InfoChip color={TAB_COLORS.qualifiers}>
             <span className="font-bold">{activeCount}</span>
@@ -830,7 +871,7 @@ function MapStateGroup({ mapState, setMapState, collapsed, setQualCollapsed }: M
             onChange={() => setMapState((prev) => ({ ...prev, rarityRare: !prev.rarityRare }))}
           />
           <div className="flex items-center gap-2 px-3 py-[6px]" style={{ background: zebraRowBg(4) }}>
-            <span className="text-[11px] flex-1 text-text-dim">Rarity match</span>
+            <span className={`${ROW_LABEL_CLASS} flex-1`}>Rarity match</span>
             <FilterChip
               label="Include"
               active={mapState.rarityInclude}
@@ -880,9 +921,7 @@ function ToggleRow({
       onClick={onChange}
     >
       <RegexCheckbox checked={checked} color={TAB_COLORS.qualifiers} />
-      <span className="text-[11px] flex-1" style={{ color: checked ? 'var(--text)' : 'var(--text-dim)' }}>
-        {label}
-      </span>
+      <span className={`${ROW_LABEL_CLASS} flex-1`}>{label}</span>
     </div>
   )
 }
@@ -910,12 +949,100 @@ function MapStateFilterRow({
     <div className="flex items-center gap-2 px-3 py-[6px]" style={{ background: zebraRowBg(index) }}>
       <div className="flex items-center gap-2 flex-1 cursor-pointer select-none" onClick={onToggle}>
         <RegexCheckbox checked={active} color={TAB_COLORS.qualifiers} />
-        <span className="text-[11px]" style={{ color: active ? 'var(--text)' : 'var(--text-dim)' }}>
-          {label}
-        </span>
+        <span className={ROW_LABEL_CLASS}>{label}</span>
       </div>
       <FilterChip label="Include" active={includeActive} onClick={onInclude} color={TAB_COLORS.qualifiers} />
       <FilterChip label="Exclude" active={excludeActive} onClick={onExclude} color={TAB_COLORS.qualifiers} />
+    </div>
+  )
+}
+
+/** The control row above the Avoid and Want lists, identical on both tabs so nothing
+ *  moves when you switch. Three kinds of control, told apart by place and colour:
+ *  - view (gold): how the list is sectioned (Group: Danger, P/S) and ordered (Sort by
+ *    reward). Each is an independent toggle and never hides another.
+ *  - content (pink, like the NM row badges): whether the Nightmare pool is listed.
+ *  - regex (Want's green, Want only): Match Any/All, the one control here that
+ *    changes the generated regex, pushed to the right edge.
+ *  Clusters keep their chips together (nowrap) and the row wraps between clusters on
+ *  a narrow panel. */
+function ModListToolbar({
+  grouping,
+  setGrouping,
+  sortByReward,
+  setSortByReward,
+  showNightmare,
+  setShowNightmare,
+  wantMode,
+  setWantMode,
+}: {
+  grouping: MapModGrouping
+  setGrouping: React.Dispatch<React.SetStateAction<MapModGrouping>>
+  sortByReward: boolean
+  setSortByReward: React.Dispatch<React.SetStateAction<boolean>>
+  showNightmare: boolean
+  setShowNightmare: React.Dispatch<React.SetStateAction<boolean>>
+  /** Undefined on Avoid, which has no Match control. */
+  wantMode: WantMode | undefined
+  setWantMode: (mode: WantMode) => void
+}): JSX.Element {
+  const label = 'text-[11px] font-semibold text-text-dim'
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-3 gap-y-[6px] px-3 py-[6px] border-b border-border"
+      style={{ background: 'var(--bg-solid)' }}
+    >
+      <div role="group" aria-label="Group by" className="flex items-center gap-[6px] whitespace-nowrap">
+        <span aria-hidden="true" className={label}>
+          Group
+        </span>
+        <FilterChip
+          label="Danger"
+          active={grouping.danger}
+          onClick={() => setGrouping((g) => toggleMapModGrouping(g, 'danger'))}
+          title="Group mods by how dangerous they are"
+        />
+        <FilterChip
+          label="P/S"
+          active={grouping.affix}
+          onClick={() => setGrouping((g) => toggleMapModGrouping(g, 'affix'))}
+          title="Split mods into prefixes and suffixes"
+        />
+      </div>
+      <FilterChip
+        label="Sort by reward"
+        active={sortByReward}
+        onClick={() => setSortByReward((v) => !v)}
+        title="Order each group by the map bonus its mods add (toward your Qualifier minimums, when set)"
+      />
+      <FilterChip
+        label="Nightmare"
+        active={showNightmare}
+        onClick={() => setShowNightmare((v) => !v)}
+        color={TAB_COLORS.nightmare}
+        title="List Nightmare mods (checked ones always show)"
+      />
+      {wantMode && (
+        <div role="group" aria-label="Match" className="ml-auto flex items-center gap-[6px] whitespace-nowrap">
+          <span aria-hidden="true" className={label}>
+            Match
+          </span>
+          <FilterChip
+            label="Any"
+            active={wantMode === 'any'}
+            onClick={() => setWantMode('any')}
+            color={TAB_COLORS.want}
+            title="Highlight maps with at least one wanted mod"
+          />
+          <FilterChip
+            label="All"
+            active={wantMode === 'all'}
+            onClick={() => setWantMode('all')}
+            color={TAB_COLORS.want}
+            title="Highlight maps with every wanted mod"
+          />
+        </div>
+      )}
     </div>
   )
 }

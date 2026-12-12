@@ -19,6 +19,10 @@ interface FilterChipProps {
   /** Greyed-out, non-interactive state (e.g. Load when there is nothing to load).
    *  Takes precedence over active/solidInactive and swallows clicks. */
   disabled?: boolean
+  /** Keeps the normal active/inactive look but swallows clicks and shows a default cursor. */
+  readOnly?: boolean
+  /** Hover text explaining what the chip does. */
+  title?: string
 }
 
 const TERNARY_GREEN = '#5ba85b'
@@ -55,6 +59,8 @@ export function FilterChip({
   mode = 'yesno',
   solidInactive = false,
   disabled = false,
+  readOnly = false,
+  title,
 }: FilterChipProps): JSX.Element {
   // Ternary/minmax mode is enabled when an `onChange` handler is provided -- this lets
   // us distinguish "ternary chip with current state = any" from "binary chip"
@@ -70,17 +76,28 @@ export function FilterChip({
   const isAccent = effectiveColor === 'var(--accent)'
 
   const handleClick = (): void => {
-    if (disabled) return
+    if (disabled || readOnly) return
     if (ternary) onChange?.(nextTernary(state, mode))
     else onClick?.()
   }
 
+  // A real button so the chip is reachable with Tab and works with Enter/Space. The
+  // inline colours win over the global button background/hover rules; leading-[1.5]
+  // undoes the global button line-height so chips keep their height; the ring is the
+  // focus indicator the global `outline: none` removes. Only on/off chips carry
+  // aria-pressed: ternary chips announce their state through the visible Yes/No/Min/Max
+  // badge, and a chip without `active` (e.g. Start New) is an action, not a toggle.
   return (
-    <div
+    <button
+      type="button"
       onClick={handleClick}
-      className="flex items-center gap-1 px-[10px] py-1 rounded-full cursor-pointer text-[11px] font-semibold select-none relative overflow-visible"
+      disabled={disabled}
+      aria-pressed={ternary || active === undefined ? undefined : active}
+      aria-disabled={readOnly || undefined}
+      title={title}
+      className="flex items-center gap-1 px-[10px] py-1 rounded-full cursor-pointer text-[11px] leading-[1.5] font-semibold select-none relative overflow-visible focus-visible:ring-2 focus-visible:ring-accent"
       style={{
-        cursor: disabled ? 'default' : undefined,
+        cursor: disabled || readOnly ? 'default' : undefined,
         background: disabled
           ? 'rgba(0,0,0,0.25)'
           : effectiveActive
@@ -133,6 +150,6 @@ export function FilterChip({
           {badgeLabel(state, mode)}
         </span>
       )}
-    </div>
+    </button>
   )
 }

@@ -16,6 +16,7 @@ import {
   poe2LeagueToProxySlug,
   type Poe2PriceResult,
 } from './prices.poe2'
+import { modTemplate } from './unique-tracker'
 
 const staticUniquesByVersion: Record<1 | 2, Record<string, string[]>> = {
   1: uniqueInfoPoe1 as Record<string, string[]>,
@@ -187,6 +188,19 @@ export function fetchJson(url: string): Promise<unknown> {
 // Separate price map for div cards to avoid name collisions with other item types
 let divCardPriceMap = new Map<string, PriceInfo>()
 
+// Scrying Orb prices keyed by lowercased map area. Ninja's ScryingOrb overview
+// names each line by its bare area ("Dunes", not "Scrying Orb (Dunes)"), a
+// name that means nothing on its own in the shared name-keyed map.
+let scryingOrbPriceMap = new Map<string, PriceInfo>()
+
+// Viscera prices keyed by `${name.toLowerCase()}|${modTemplates}` since ninja
+// splits each Viscera piece by its rolled implicit modifier template.
+let visceraPriceMap = new Map<string, PriceInfo>()
+
+function visceraKey(name: string, mods: string[]): string {
+  return `${name.toLowerCase()}|${mods.map(modTemplate).filter(Boolean).join(' / ')}`
+}
+
 // Gem names seen in the most recent poe.ninja response. Used by the item-search
 // handler to populate the gem section of the combobox -- static gem data would quickly
 // rot as GGG adds/renames gems, so we rely on the live overview instead.
@@ -273,6 +287,48 @@ function poe1Category(type: string): string {
   return POE1_DENSE_CATEGORY[type] ?? type.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
 }
 
+// Dense overview.type -> poe.ninja web URL category segment for deep links.
+// Intentionally omits BaseType/Flask/etc. so rare equipment lookups do not get
+// tagged with a ninjaCategory and expose a Ninja link.
+const POE1_NINJA_CATEGORY: Record<string, string> = {
+  Currency: 'currency',
+  Fragment: 'fragments',
+  DivinationCard: 'divination-cards',
+  Essence: 'essences',
+  Scarab: 'scarabs',
+  Fossil: 'fossils',
+  Resonator: 'resonators',
+  Oil: 'oils',
+  Incubator: 'incubators',
+  DeliriumOrb: 'delirium-orbs',
+  Vial: 'vials',
+  Omen: 'omens',
+  Tattoo: 'tattoos',
+  Artifact: 'artifacts',
+  Invitation: 'invitations',
+  Coffin: 'coffins',
+  AllflameEmber: 'allflame-embers',
+  Runegraft: 'runegrafts',
+  ScryingOrb: 'scrying-orbs',
+  Thread: 'threads',
+  Astrolabe: 'astrolabes',
+  EnshroudingCrystal: 'enshrouding-crystals',
+  Ducat: 'ducats',
+  Wombgift: 'wombgifts',
+  Corpse: 'corpses',
+  Beast: 'beasts',
+  Map: 'maps',
+  SkillGem: 'skill-gems',
+  UniqueWeapon: 'unique-weapons',
+  UniqueArmour: 'unique-armours',
+  UniqueAccessory: 'unique-accessories',
+  UniqueJewel: 'unique-jewels',
+  UniqueFlask: 'unique-flasks',
+  UniqueMap: 'unique-maps',
+  UniqueRelic: 'unique-relics',
+  UniqueTincture: 'unique-tinctures',
+}
+
 export function processDenseResponse(resp: DenseResponse, entriesOut: PriceEntry[]): void {
   let divineRate = 0
 
@@ -280,8 +336,13 @@ export function processDenseResponse(resp: DenseResponse, entriesOut: PriceEntry
 
   for (const overview of allOverviews) {
     const isDivCards = overview.type === 'DivinationCard'
+    const isScryingOrb = overview.type === 'ScryingOrb'
+    const isViscera = overview.type === 'Viscera'
+    const isForbiddenJewel = overview.type === 'ForbiddenJewel'
     const isSkillGem = overview.type === 'SkillGem'
+    const isImbuedGem = overview.type === 'ImbuedGem'
     const category = poe1Category(overview.type)
+    const ninjaCategory = POE1_NINJA_CATEGORY[overview.type]
     for (const line of overview.lines ?? []) {
       const name = line.name
       const chaos = line.chaos
@@ -291,17 +352,32 @@ export function processDenseResponse(resp: DenseResponse, entriesOut: PriceEntry
 
       if (name === 'Divine Orb') divineRate = chaos
 
-      const info = {
+      const info: PriceInfo = {
         chaosValue: chaos,
         divineValue: divineRate > 0 ? chaos / divineRate : undefined,
         graph: line.graph,
+        ...(ninjaCategory ? { ninjaCategory } : {}),
       }
-      priceMap.set(name.toLowerCase(), info)
+      // Imbued copies share the plain gem's name; keep them out of the
+      // name-only map so a variant miss never prices a plain gem as one.
+      if (!isImbuedGem) priceMap.set(name.toLowerCase(), info)
       // Variant-keyed entry too (with empty-string variant for items that don't
       // have one). Lets lookupPriceForItem hit the exact gem/link variant when
-      // the caller has full item context.
-      pricesByVariant.set(`${name.toLowerCase()}|${line.variant ?? ''}`, info)
+      // the caller has full item context. ninja writes gem variants as
+      // "21/20c"; deriveItemVariant spells them "21 20c".
+      const variant = isSkillGem ? (line.variant ?? '').replace('/', ' ') : (line.variant ?? '')
+      pricesByVariant.set(`${name.toLowerCase()}|${variant}`, info)
       if (isDivCards) divCardPriceMap.set(name.toLowerCase(), info)
+      if (isScryingOrb) scryingOrbPriceMap.set(name.toLowerCase(), info)
+      if (isViscera && line.variant) visceraPriceMap.set(visceraKey(name, line.variant.split(' / ')), info)
+      if (isForbiddenJewel && line.variant) {
+        const jewel = line.variant.startsWith('Forbidden Flame, ')
+          ? 'forbidden flame'
+          : line.variant.startsWith('Forbidden Flesh, ')
+            ? 'forbidden flesh'
+            : null
+        if (jewel) pricesByVariant.set(`${jewel}|${name}`, info)
+      }
 
       entriesOut.push({
         name,
@@ -310,6 +386,7 @@ export function processDenseResponse(resp: DenseResponse, entriesOut: PriceEntry
         divineValue: info.divineValue,
         graph: line.graph,
         ninjaType: overview.type,
+        ...(line.variant ? { variant: line.variant } : {}),
       })
     }
   }
@@ -318,14 +395,11 @@ export function processDenseResponse(resp: DenseResponse, entriesOut: PriceEntry
   // was found. Mirrored across the variant-keyed map and the plugin entries
   // snapshot; all three need backfill since they hold distinct objects.
   if (divineRate > 0) {
-    for (const [key, info] of priceMap) {
-      if (info.divineValue == null) {
-        priceMap.set(key, { ...info, divineValue: info.chaosValue / divineRate })
-      }
-    }
-    for (const [key, info] of pricesByVariant) {
-      if (info.divineValue == null) {
-        pricesByVariant.set(key, { ...info, divineValue: info.chaosValue / divineRate })
+    for (const map of [priceMap, pricesByVariant, visceraPriceMap]) {
+      for (const [key, info] of map) {
+        if (info.divineValue == null) {
+          map.set(key, { ...info, divineValue: info.chaosValue / divineRate })
+        }
       }
     }
     for (const entry of entriesOut) {
@@ -361,6 +435,8 @@ function resetCache(league: string, now: number): void {
   priceMap = new Map()
   pricesByVariant = new Map()
   divCardPriceMap = new Map()
+  scryingOrbPriceMap = new Map()
+  visceraPriceMap = new Map()
   gemNames = new Set()
   priceEntries = []
   ninjaTypeByName = null
@@ -437,7 +513,9 @@ export function getNinjaType(name: string): string | undefined {
   if (ninjaTypeByName === null) {
     ninjaTypeByName = new Map()
     for (const e of priceEntries) {
-      if (e.ninjaType) ninjaTypeByName.set(e.name.toLowerCase(), e.ninjaType)
+      // An imbued copy can't be fetched by its bare name, so it never claims
+      // the plain gem's name.
+      if (e.ninjaType && e.ninjaType !== 'ImbuedGem') ninjaTypeByName.set(e.name.toLowerCase(), e.ninjaType)
     }
   }
   return ninjaTypeByName.get(name.toLowerCase())
@@ -486,6 +564,13 @@ export function lookupPriceForItem(item: NinjaItemRef): PriceInfo | undefined {
   // Orb", #501), so price them by base type only -- the name carries no
   // pricing identity for these rarities.
   if (hasGeneratedName(item.rarity)) return lookupPrice(item.baseType, item.baseType)
+  // A Scrying Orb is priced by its bound area: ninja has one line per area and
+  // none for the bare "Scrying Orb", so an orb with no area stays unpriced.
+  if (item.baseType === 'Scrying Orb') return item.scryingArea ? lookupScryingOrbPrice(item.scryingArea) : undefined
+  if (item.itemClass === 'Viscera' && item.implicits?.length) {
+    const exact = visceraPriceMap.get(visceraKey(item.name, item.implicits))
+    if (exact) return exact
+  }
   const variant = deriveItemVariant(item)
   if (variant != null) {
     const exact = pricesByVariant.get(`${item.name.toLowerCase()}|${variant}`)
@@ -517,6 +602,12 @@ export function _setPricesForTests(entries: Array<{ name: string; variant?: stri
 /** Look up a divination card price specifically (avoids name collisions with other item types) */
 export function lookupDivCardPrice(cardName: string): PriceInfo | undefined {
   return divCardPriceMap.get(cardName.toLowerCase())
+}
+
+/** Look up the poe.ninja price of a Scrying Orb bound to `area`, the bare map
+ *  area name ("Dunes"). PoE1 only: nothing populates this map in PoE2. */
+export function lookupScryingOrbPrice(area: string): PriceInfo | undefined {
+  return scryingOrbPriceMap.get(area.toLowerCase())
 }
 
 /** Gem names from the most recent poe.ninja SkillGem overview. Empty until the first

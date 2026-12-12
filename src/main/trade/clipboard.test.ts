@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { endgameAreaLevel } from '@shared/poe-item'
+import { findMatchingBlocks } from '../filter/matcher'
+import { parseFilterFile } from '../filter/parser'
 import { getPoeVersion } from '../game-state'
 import { parseItemText } from './clipboard'
 
@@ -9,6 +11,11 @@ describe('parseItemText', () => {
   // ---------------------------------------------------------------------------
 
   describe('basic parsing', () => {
+    it('keeps the copied text for the Craft of Exile import', () => {
+      const text = 'Item Class: Boots\r\nRarity: Normal\r\nRawhide Boots\r\n--------\r\nItem Level: 84'
+      expect(parseItemText(text)?.originalItemText).toBe(text)
+    })
+
     it('returns null for empty string', () => {
       expect(parseItemText('')).toBeNull()
     })
@@ -1210,6 +1217,107 @@ describe('parseItemText', () => {
       const item = parseItemText(text)!
       // (1+20)/2 + (5+89)/2 = 10.5 + 47 = 57.5
       expect(item.eleDamageAvg).toBe(57.5)
+    })
+  })
+
+  // ---------------------------------------------------------------------------
+  // PoE1 3.30 item text
+  // ---------------------------------------------------------------------------
+
+  describe('3.30 item text', () => {
+    // Copy text of a Standard listing after 3.30: map mods now roll "Atlas Drops",
+    // and the old "Item Quantity" line is left carrying only the quality bonus.
+    it('reads Atlas Drops separately from the quality-only Item Quantity line', () => {
+      const text = [
+        'Item Class: Maps',
+        'Rarity: Rare',
+        'Evil Reaches',
+        'Map (Tier 16)',
+        '--------',
+        'Item Quantity: +20% (augmented)',
+        'Atlas Drops: +65% (augmented)',
+        'Item Rarity: +39% (augmented)',
+        'Monster Pack Size: +25% (augmented)',
+        'Quality (Quantity): +20% (augmented)',
+        '--------',
+        'Item Level: 84',
+        '--------',
+        'Monsters reflect 18% of Elemental Damage',
+      ].join('\n')
+
+      const item = parseItemText(text)!
+
+      expect(item.mapDropChance).toBe(65)
+      expect(item.mapQuantity).toBe(20)
+      expect(item.mapRarity).toBe(39)
+      expect(item.mapPackSize).toBe(25)
+    })
+
+    // #668: 3.30 replaced Scarabs with Threads, so the map property line now reads
+    // "More Threads:". Trade still indexes it on pseudo_map_more_scarab_drops.
+    it('reads More Threads as the map scarab/thread drop property (#668)', () => {
+      const text = [
+        'Item Class: Maps',
+        'Rarity: Rare',
+        'Dream Path',
+        'Map (Tier 16)',
+        '--------',
+        'Atlas Drops: +72% (augmented)',
+        'Item Rarity: +50% (augmented)',
+        'Monster Pack Size: +29% (augmented)',
+        'More Threads: +148% (augmented)',
+        'More Currency: +45% (augmented)',
+        '--------',
+        'Item Level: 84',
+        '--------',
+        'Monster Level: 83',
+        '--------',
+        "Area is Influenced by the Originator's Memories (implicit)",
+      ].join('\n')
+
+      const item = parseItemText(text)!
+
+      expect(item.mapMoreScarabs).toBe(148)
+      expect(item.mapMoreCurrency).toBe(45)
+    })
+
+    it('still reads the pre-3.30 More Scarabs line', () => {
+      const text = [
+        'Item Class: Maps',
+        'Rarity: Rare',
+        'Dream Path',
+        'Map (Tier 16)',
+        '--------',
+        'More Scarabs: +40% (augmented)',
+        '--------',
+        'Item Level: 84',
+      ].join('\n')
+
+      expect(parseItemText(text)!.mapMoreScarabs).toBe(40)
+    })
+
+    // 3.30 prints a zero-width space (U+200B) in front of keyworded effect names.
+    // The trade stat text has none, so a line that keeps it matches nothing.
+    it('drops the zero-width space printed before keyworded effect names', () => {
+      const zwsp = String.fromCharCode(0x200b)
+      const text = [
+        'Item Class: Body Armours',
+        'Rarity: Unique',
+        'Test Vessel',
+        'Sacrificial Garb',
+        '--------',
+        'Item Level: 84',
+        '--------',
+        `Grants Level 15 ${zwsp}Blood Offering`,
+        `Socketed Gems are Supported by Level 30 ${zwsp}Generosity Support`,
+        '+62 to maximum Life',
+      ].join('\n')
+
+      const item = parseItemText(text)!
+
+      expect(item.explicits).toContain('Grants Level 15 Blood Offering')
+      expect(item.explicits).toContain('Socketed Gems are Supported by Level 30 Generosity Support')
+      expect(JSON.stringify(item)).not.toContain(zwsp)
     })
   })
 
@@ -2608,5 +2716,217 @@ describe('parseItemText', () => {
       expect(item.runes).toEqual(['+9 to Dexterity'])
       expect(item.explicits).toEqual(['+48 to Evasion Rating', '+34% to all Elemental Resistances'])
     })
+  })
+
+  // 3.30 Viscera (Wickerman body parts). The copy text carries no "Rarity:" line
+  // at all, the roll is an implicit with no "(implicit)" suffix, and low/high
+  // tiers print a "Lesser"/"Greater" display prefix that neither the trade type
+  // list nor item filters (BaseType == "Pocked Leg") include.
+  describe('3.30 Viscera', () => {
+    // In-game Ctrl+C (advanced format).
+    const lesserPockedLeg = [
+      'Item Class: Viscera',
+      'Lesser Pocked Leg',
+      '--------',
+      'Lower Limb',
+      '--------',
+      'Item Level: 34',
+      '--------',
+      '{ Implicit Modifier }',
+      '25(20-30)% increased Armour from Equipped Helmet and Gloves',
+      '--------',
+      'Take this to the Wickerman in a town or hideout to attach it.',
+    ].join('\n')
+
+    // Plain format, as a trade listing's copy text prints it.
+    const greaterGoatHoof = [
+      'Item Class: Viscera',
+      'Greater Flaming Goat Hoof',
+      '--------',
+      'Lower Limb',
+      '--------',
+      'Item Level: 81',
+      '--------',
+      '1% increased Fire Damage per 20 Strength',
+      '--------',
+      'Take this to the Wickerman in a town or hideout to attach it.',
+      '--------',
+      'Note: ~b/o 1 mirror',
+    ].join('\n')
+
+    const solarShield = [
+      'Item Class: Viscera',
+      'Solar Shield',
+      '--------',
+      'Upper Limb',
+      '--------',
+      'Item Level: 60',
+      '--------',
+      '{ Implicit Modifier }',
+      '5(5-6)% of Physical Damage from Hits taken as Fire Damage',
+      '--------',
+      'Take this to the Wickerman in a town or hideout to attach it.',
+    ].join('\n')
+
+    it('parses an item that has no Rarity line as Normal', () => {
+      const item = parseItemText(solarShield)!
+
+      expect(item).not.toBeNull()
+      expect(item.itemClass).toBe('Viscera')
+      expect(item.rarity).toBe('Normal')
+      expect(item.name).toBe('Solar Shield')
+      expect(item.baseType).toBe('Solar Shield')
+      expect(item.itemLevel).toBe(60)
+    })
+
+    it('keeps the tier prefix on the name and drops it from the base type', () => {
+      const lesser = parseItemText(lesserPockedLeg)!
+      expect(lesser.name).toBe('Lesser Pocked Leg')
+      expect(lesser.baseType).toBe('Pocked Leg')
+
+      const greater = parseItemText(greaterGoatHoof)!
+      expect(greater.name).toBe('Greater Flaming Goat Hoof')
+      expect(greater.baseType).toBe('Flaming Goat Hoof')
+    })
+
+    it('reads the roll as an implicit in the advanced format', () => {
+      const item = parseItemText(lesserPockedLeg)!
+
+      expect(item.implicits).toEqual(['25% increased Armour from Equipped Helmet and Gloves'])
+      expect(item.explicits).toEqual([])
+    })
+
+    it('reads the roll as an implicit in the plain format and skips the description', () => {
+      const item = parseItemText(greaterGoatHoof)!
+
+      expect(item.implicits).toEqual(['1% increased Fire Damage per 20 Strength'])
+      expect(item.explicits).toEqual([])
+    })
+
+    // Plain-copy rolls with no "+N" / "N%" shape were dropped as flavour by the
+    // generic section scan (#699 sweep). Texts from live Covens listings.
+    it('reads a value-less plain-format roll as an implicit', () => {
+      const item = parseItemText(
+        [
+          'Item Class: Viscera',
+          "Greater Incarnation of Fear's Head",
+          '--------',
+          'Head',
+          '--------',
+          'Item Level: 87',
+          '--------',
+          'Your Chaos Damage can Freeze',
+          '--------',
+          'Take this to the Wickerman in a town or hideout to attach it.',
+        ].join('\n'),
+      )!
+
+      expect(item.implicits).toEqual(['Your Chaos Damage can Freeze'])
+      expect(item.explicits).toEqual([])
+    })
+
+    it('reads a bare-integer plain-format roll past a Requirements section', () => {
+      const item = parseItemText(
+        [
+          'Item Class: Viscera',
+          'Spiked Carapace',
+          '--------',
+          'Torso',
+          '--------',
+          'Requirements:',
+          'Level: 54',
+          '--------',
+          'Item Level: 75',
+          '--------',
+          'Reflects 467 Cold Damage to Melee Attackers',
+          '--------',
+          'Take this to the Wickerman in a town or hideout to attach it.',
+          '--------',
+          'Note: ~b/o 1 alch',
+        ].join('\n'),
+      )!
+
+      expect(item.implicits).toEqual(['Reflects 467 Cold Damage to Melee Attackers'])
+    })
+
+    it("reads a unique's rolls and not its flavour text", () => {
+      const item = parseItemText(
+        [
+          'Item Class: Viscera',
+          "Coven Queen's Crown",
+          '--------',
+          'Head',
+          '--------',
+          'Item Level: 85',
+          '--------',
+          '6% additional Physical Damage Reduction',
+          'Hits have 13% chance to treat Enemy Monster Cold Resistance values as inverted',
+          '--------',
+          'Sinew cleft from bone, the crown was placed atop her head,',
+          'eyes alight with shadow.',
+          '--------',
+          'Take this to the Wickerman in a town or hideout to attach it.',
+        ].join('\n'),
+      )!
+
+      expect(item.implicits.filter((l) => !l.includes('\n'))).toEqual([
+        '6% additional Physical Damage Reduction',
+        'Hits have 13% chance to treat Enemy Monster Cold Resistance values as inverted',
+      ])
+      expect(item.implicits.some((l) => l.includes('Sinew'))).toBe(false)
+    })
+
+    it('lands on the filter block that names the base without its tier prefix', () => {
+      const filter = parseFilterFile(
+        'viscera.filter',
+        [
+          'Show # $type->viscera $tier->t4',
+          '\tClass == "Viscera"',
+          '\tBaseType == "Pocked Arm" "Pocked Leg" "Solar Shield"',
+          '\tSetFontSize 45',
+          '',
+          'Show # $type->viscera $tier->restex',
+          '\tClass == "Viscera"',
+          '\tSetFontSize 40',
+        ].join('\n'),
+      )
+
+      const match = findMatchingBlocks(filter, parseItemText(lesserPockedLeg)!).find((m) => m.isFirstMatch)
+
+      expect(match?.block.tierTag?.tier).toBe('t4')
+    })
+  })
+})
+
+describe('weapon-type header line (#697)', () => {
+  it('skips the bare "Bow" header but keeps mods that start with "Bow"', () => {
+    const text = [
+      'Item Class: Bows',
+      'Rarity: Rare',
+      'Hate Thirst',
+      'Spine Bow',
+      '--------',
+      'Bow',
+      'Physical Damage: 40-120',
+      'Critical Strike Chance: 6.00%',
+      'Attacks per Second: 1.40',
+      '--------',
+      'Requirements:',
+      'Level: 64',
+      'Dex: 212',
+      '--------',
+      'Sockets: G-G-G ',
+      '--------',
+      'Item Level: 84',
+      '--------',
+      'Bow Attacks fire an additional Arrow',
+      '120% increased Physical Damage',
+      '+25% to Global Critical Strike Multiplier',
+    ].join('\n')
+    expect(parseItemText(text)?.explicits).toEqual([
+      'Bow Attacks fire an additional Arrow',
+      '120% increased Physical Damage',
+      '+25% to Global Critical Strike Multiplier',
+    ])
   })
 })

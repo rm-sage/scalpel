@@ -14,6 +14,7 @@ export interface ItemInfo {
   name?: string
   gemLevel: number
   corrupted: boolean
+  twiceCorrupted?: boolean
   mirrored: boolean
   sanctified?: boolean
   identified?: boolean
@@ -59,6 +60,7 @@ export interface ItemInfo {
   atzoatlRooms?: string[]
   atzoatlOpenCount?: number
   storedExperience?: number
+  veiled?: boolean
   ultimatumChallenge?: string
   ultimatumRewardText?: string
   ultimatumRequired?: string

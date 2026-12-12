@@ -1,8 +1,8 @@
 {
   "ninjaLeagues": {
     "poe1": {
-      "Allflame": "allflame",
-      "Hardcore Allflame": "allflamehc",
+      "Covens": "covens",
+      "Hardcore Covens": "covenshc",
       "Standard": "standard",
       "Hardcore": "hardcore"
     },
@@ -25,6 +25,7 @@
     "Ultimatum": "soul-cores",
     "Idols": "idols",
     "Runes": "runes",
+    "Verisium": "verisium",
     "Expedition": "expedition",
     "Delirium": "liquid-emotions",
     "Breach": "breach-catalyst",

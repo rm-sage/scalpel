@@ -120,6 +120,7 @@ import {
   modEntryText,
   parseFetchedListings,
   searchTrade,
+  searchMapsByRegex,
   searchTabletsByRegex,
   searchWaystonesByRegex,
   searchNeedsLogin,
@@ -286,12 +287,50 @@ describe('modEntryText', () => {
 // data (extended.mods.explicit no longer exists). The fixtures below are real
 // shapes captured from /api/trade2/fetch.
 describe('parseFetchedListings', () => {
+  it('reads tokenized PoE2 gem levels for exact-level price comparisons', () => {
+    const [listing] = parseFetchedListings([
+      {
+        id: 'skill',
+        listing: { account: { name: 'seller' } },
+        item: { baseType: 'Hollow Shell', properties: [{ name: '[Level]', values: [['20', 0]] }] },
+      } as FetchEntry,
+    ])
+    expect(listing.itemData?.gemLevel).toBe(20)
+  })
   const baseListing: FetchEntry['listing'] = {
     price: { amount: 5, currency: 'exalted' },
     account: { name: 'Tester', lastCharacterName: 'Hero', online: { status: 'online' } },
     indexed: '2026-06-18T00:00:00Z',
     whisper: '@Hero hi',
   }
+
+  it('keeps each veiled mod slot so the preview can show a Veiled Mod line (#693)', () => {
+    // Shape from a live 3.30 Paradoxica fetch: description is the slot, not mod text.
+    const veiled = (description: string, hash: string, name: string) => ({
+      description,
+      domain: 'veiled',
+      hash,
+      mods: [{ name, tier: description.startsWith('P') ? 'P14' : 'S8', magnitudes: null }],
+    })
+    const [listing] = parseFetchedListings([
+      {
+        id: 'v1',
+        listing: baseListing,
+        item: {
+          name: 'Paradoxica',
+          baseType: 'Vaal Rapier',
+          frameType: 3,
+          explicitMods: ['Attacks with this Weapon deal Double Damage'],
+          veiledMods: [
+            veiled('Prefix04', 'stat.veiled.mod_65000', 'Veiled'),
+            veiled('Suffix04', 'stat.veiled.mod_63099', 'of the Veil'),
+          ],
+        },
+      } as unknown as FetchEntry,
+    ])
+    expect(listing.itemData?.veiledSlots).toEqual(['prefix', 'suffix'])
+    expect(listing.itemData?.explicitMods).toEqual(['Attacks with this Weapon deal Double Damage'])
+  })
 
   it('parses PoE2 object-shaped explicit mods without throwing, extracting text + inline tiers', () => {
     const entry: FetchEntry = {
@@ -1141,6 +1180,34 @@ describe('searchTrade filter-group dispatch', () => {
     expect(req).toBeDefined()
     const body = parseCapturedBody(req)
     expect(body.query.filters.misc_filters?.filters.sanctified).toEqual({ option })
+  })
+
+  it.each([
+    ['yes', 'true'],
+    ['no', 'false'],
+  ] as const)('twice-corrupted chipState "%s" sends misc_filters.twice_corrupted:%s (#694)', async (chipState, option) => {
+    setPoeVersion(1)
+    const unique = { name: 'Mageblood', baseType: 'Heavy Belt', itemClass: 'Belts', rarity: 'Unique' }
+    const chip = (id: string, text: string, state: 'yes' | 'no'): StatFilter => ({
+      id,
+      text,
+      type: 'misc',
+      enabled: false,
+      chipState: state,
+      value: null,
+      min: null,
+      max: null,
+    })
+    const filters = [
+      chip('misc.corrupted', 'Corrupted', 'yes'),
+      chip('misc.twice_corrupted', 'Twice Corrupted', chipState),
+    ]
+    await searchTrade('Standard', unique, filters, { tradeStatus: 'any', tradePriceOption: 'chaos_divine' })
+    const req = capturedRequests.find((r) => r.url.includes('/search/'))
+    expect(req).toBeDefined()
+    const body = parseCapturedBody(req)
+    expect(body.query.filters.misc_filters?.filters.corrupted).toEqual({ option: 'true' })
+    expect(body.query.filters.misc_filters?.filters.twice_corrupted).toEqual({ option })
   })
 
   it('a sanctified chip left on "any" (no chipState) sends no sanctified filter', async () => {
@@ -2630,31 +2697,48 @@ describe('isBulkExchangeItem (PoE2 slug-gated routing)', () => {
     expect(isBulkExchangeItem('Vault Keys', 'Azmeri Reliquary Key', 'Azmeri Reliquary Key', 'Normal')).toBe(true)
   })
 
-  it('routes the 3.27 Trarthan scarabs to bulk with live exchange ids', () => {
+  it('routes the 3.30 Threads and their companions to bulk with live exchange ids', () => {
     setPoeVersion(1)
-    const scarabs: Array<[string, string]> = [
-      ['Trarthan Scarab', 'trarthan-scarab'],
-      ['Trarthan Scarab of Infamy', 'trarthan-scarab-of-infamy'],
-      ['Trarthan Scarab of Renown', 'trarthan-scarab-of-renown'],
-      ['Trarthan Scarab of Surprising Alliances', 'trarthan-scarab-of-surprising-alliances'],
+    // 3.30 replaced scarabs with Threads. Ids are GGG's own, from the live
+    // /api/trade/data/static list on launch day.
+    const added: Array<[string, string]> = [
+      ['Abyss Thread', 'abyss-thread'],
+      ['Incursion Thread', 'incursion-thread'],
+      ['Frayed Thread', 'frayed-thread'],
+      ["Maven's Chisel of Threads", 'mavens-chisel-of-threads'],
+      ['Threaded Delirium Orb', 'threaded-delirium-orb'],
+      ['Royal Visage', 'royal-visage'],
+      ['Soul Core of Might', 'soul-core-of-might'],
+      ['Cryptic Astrolabe', 'cryptic-astrolabe'],
+      ['Allflame Ember of the Divine', 'allflame-ember-of-the-divine'],
     ]
-    for (const [name, id] of scarabs) {
+    for (const [name, id] of added) {
       expect(getBulkExchangeId(name, name)).toBe(id)
-      expect(isBulkExchangeItem('Scarabs', name, name, 'Currency')).toBe(true)
+      expect(isBulkExchangeItem('Stackable Currency', name, name, 'Currency')).toBe(true)
     }
   })
 
-  it('tracks the 3.27 scarab rework renames and removals', () => {
+  it('sends what 3.30 delisted from the exchange to regular search', () => {
     setPoeVersion(1)
-    // Emptiness was renamed Descending and got a fresh id -- the old id is
-    // delisted, and a delisted id silently blanks the exchange query (#471).
-    expect(getBulkExchangeId('Abyss Scarab of Descending', 'Abyss Scarab of Descending')).toBe(
-      'abyss-scarab-of-descending',
-    )
-    // Harbinger scarabs left the game (and the exchange list) in 3.27, so they
-    // must fall back to regular search where legacy listings still exist.
-    expect(getBulkExchangeId('Harbinger Scarab', 'Harbinger Scarab')).toBeNull()
-    expect(isBulkExchangeItem('Scarabs', 'Harbinger Scarab', 'Harbinger Scarab', 'Currency')).toBe(false)
+    // A delisted id silently blanks the exchange query (#471), so everything the
+    // live list dropped must lose its slug: every scarab, the Sacrifice and
+    // Mortal fragments, the Ducats, the three rotated-out Astrolabes.
+    for (const name of [
+      'Abyss Scarab of Descending',
+      'Trarthan Scarab',
+      'Harbinger Scarab',
+      'Sacrifice at Dusk',
+      'Mortal Hope',
+      'Mortal Set',
+      "Merrick's Ducat",
+      'Skittering Delirium Orb',
+      'Templar Astrolabe',
+    ]) {
+      expect(getBulkExchangeId(name, name)).toBeNull()
+      expect(isBulkExchangeItem('Stackable Currency', name, name, 'Currency')).toBe(false)
+    }
+    // Mortal Hope's old slug now belongs to the divination card.
+    expect(getBulkExchangeId('Hope', 'Hope')).toBe('hope')
   })
 
   it('does NOT route a Rare item whose generated title collides with a currency name (#501)', () => {
@@ -2750,6 +2834,35 @@ describe('buildRegexStatGroups', () => {
     expect(groups).toHaveLength(1)
     expect(groups[0].type).toBe('count')
     expect(groups[0].filters[0].id).toBe('explicit.stat_custom_id')
+  })
+})
+
+it('sends Maps reward minimums to the corresponding trade filters', async () => {
+  capturedRequests.length = 0
+  _resetRateLimitsForTests()
+  setPoeVersion(1)
+  await searchMapsByRegex(
+    'Standard',
+    16,
+    [],
+    [],
+    'any',
+    { quantity: 80, morecurrency: 90, rarity: 70 },
+    false,
+    false,
+    false,
+    'any',
+    'divine',
+  )
+  const { query } = parseCapturedBody(capturedRequests.find((r) => r.url.includes('/search/')))
+  expect(query.filters.map_filters?.filters).toEqual({
+    map_tier: { min: 16, max: 16 },
+    map_bonus: { min: 80 },
+    map_iir: { min: 70 },
+  })
+  expect(query.stats).toContainEqual({
+    type: 'and',
+    filters: [{ id: 'pseudo.pseudo_map_more_currency_drops', value: { min: 90 } }],
   })
 })
 

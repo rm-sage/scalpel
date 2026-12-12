@@ -6,12 +6,16 @@ export interface CompactMod {
   g: string
   s: Array<[string, number, number]>
   t: string
+  /** Generation-type affix; stream file only. */
+  a?: 'p' | 's'
 }
 
 export interface CompactDataset {
   schemaVersion: number
   mods: CompactMod[]
   pools: Array<Record<string, number[]>>
+  /** Parallel to `pools`: spawn weight of each pooled mod on that pool's bases. */
+  weights: Array<Record<string, number[]>>
   bases: Record<string, number>
 }
 
@@ -35,7 +39,18 @@ export declare function buildCompact(
   modsByBase: Record<string, unknown>,
   mods: Record<string, unknown>,
   baseItems: Record<string, unknown>,
+  opts?: { domains?: string[]; withAffix?: boolean },
 ): CompactDataset
+
+export interface StreamCompactDataset extends CompactDataset {
+  families: Record<string, number[]>
+}
+
+export declare function buildStreamTiers(
+  modsByBase: Record<string, unknown>,
+  mods: Record<string, unknown>,
+  baseItems: Record<string, unknown>,
+): StreamCompactDataset
 
 export declare function stripMarkup(text: string): string
 
@@ -56,6 +71,10 @@ export declare function buildModSources(
 ): ModSourceDataset
 
 export declare function familyToSource(family: string): string | null
+
+export declare function assertUpstreamSane(game: string, mods: Record<string, unknown>): void
+
+export declare function assertDesecratedSane(next: DesecratedDataset, existing: DesecratedDataset | null): void
 
 export declare function sha256(str: string): string
 

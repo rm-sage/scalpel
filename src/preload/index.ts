@@ -1,7 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC_CHANNELS } from '@shared/contracts/ipc'
 import type { BugReportResult, RendererDiagnosticPayload } from '@shared/diagnostics'
-import type { ExternalLinkTarget } from '@shared/external-link'
 import type {
   AppSettings,
   AuthResult,
@@ -66,6 +65,8 @@ export const api = {
   ): Promise<{
     leaguesPoe1: string[]
     leaguesPoe2: string[]
+    /** Per-game live fetch success; null when the hourly cooldown skipped it. */
+    fetched: { poe1: boolean; poe2: boolean } | null
   }> => ipcRenderer.invoke('refresh-leagues', force),
   pickFilterFile: (): Promise<string | null> => ipcRenderer.invoke('pick-filter-file'),
   pickFilterDir: (): Promise<string | null> => ipcRenderer.invoke('pick-filter-dir'),
@@ -116,6 +117,11 @@ export const api = {
     league: string,
   ): Promise<Record<string, { chaosValue: number; divineValue?: number } | null>> =>
     ipcRenderer.invoke('batch-lookup-div-card-prices', cardNames, league),
+  batchLookupScryingOrbPrices: (
+    areas: string[],
+    league: string,
+  ): Promise<Record<string, { chaosValue: number; divineValue?: number } | null>> =>
+    ipcRenderer.invoke(IPC_CHANNELS.PRICES.BATCH_LOOKUP_SCRYING_ORB, areas, league),
   batchLookupPrices: (
     baseTypes: string[],
     league: string,
@@ -145,6 +151,8 @@ export const api = {
     name: string
     baseType?: string
     category: 'base' | 'unique' | 'divination' | 'gem' | 'beast'
+    /** Open a unique unidentified (reward drops arrive unid, #693). */
+    unidentified?: boolean
   }): Promise<void> => ipcRenderer.invoke('sister-open-price-check', ref),
   moveItemTier: (
     baseType: string,
@@ -362,11 +370,6 @@ export const api = {
     ipcRenderer.on('open-view', handler)
     return () => ipcRenderer.removeListener('open-view', handler)
   },
-  onOpenLinkPending: (cb: (target: ExternalLinkTarget) => void): (() => void) => {
-    const handler = (_e: unknown, target: ExternalLinkTarget): void => cb(target)
-    ipcRenderer.on('open-link-pending', handler)
-    return () => ipcRenderer.removeListener('open-link-pending', handler)
-  },
   onOverlayHide: (cb: () => void): (() => void) => {
     const handler = (): void => cb()
     ipcRenderer.on('overlay-hide', handler)
@@ -425,11 +428,32 @@ export const api = {
       ipcRenderer.send('plugins:game-config-unwatch')
     }
   },
+  pluginFilterRead: (): Promise<{ content: string; path: string; revision: string } | null> =>
+    ipcRenderer.invoke('plugins:filter-read'),
+  pluginFilterMoveBaseTypes: (
+    pluginId: string,
+    req: import('../plugin-sdk/src/types').FilterMoveRequest,
+  ): Promise<import('../plugin-sdk/src/types').FilterMoveResult> =>
+    ipcRenderer.invoke('plugins:filter-move-basetypes', pluginId, req),
+  onPluginFilterChange: (cb: () => void): (() => void) => {
+    const handler = (): void => cb()
+    ipcRenderer.send('plugins:filter-watch')
+    ipcRenderer.on('plugins:filter-changed', handler)
+    return () => {
+      ipcRenderer.removeListener('plugins:filter-changed', handler)
+      ipcRenderer.send('plugins:filter-unwatch')
+    }
+  },
   pricesGet: (opts?: {
     category?: string
   }): Promise<{ prices: import('@shared/types').PriceEntry[]; updatedAt: number | null }> =>
     ipcRenderer.invoke('plugins:prices-get', opts),
   pricesRefresh: (): Promise<void> => ipcRenderer.invoke('plugins:prices-refresh'),
+  pricesGetSkill: (
+    name: string,
+    level: number,
+  ): Promise<(import('@shared/types').PriceEntry & { sampleSize: number; updatedAt: number }) | null> =>
+    ipcRenderer.invoke('plugins:skill-price', name, level),
   onPricesChange: (cb: () => void): (() => void) => {
     const handler = (): void => cb()
     ipcRenderer.send('plugins:prices-watch')
@@ -569,6 +593,12 @@ export const api = {
   ): Promise<boolean> => ipcRenderer.invoke('check-bulk-item', itemName, baseType, itemClass, rarity, zanaMemory),
   exchangeDetails: (name: string): Promise<import('@shared/contracts/exchange').ExchangeDetails | null> =>
     ipcRenderer.invoke('exchange-details', name),
+  uniqueTracker: (
+    query: import('@shared/contracts/unique-tracker').UniqueTrackerQuery,
+  ): Promise<import('@shared/contracts/unique-tracker').UniqueTrackerDetails | null> =>
+    ipcRenderer.invoke('unique-tracker', query),
+  ninjaUniqueUrl: (query: import('@shared/contracts/unique-tracker').UniqueTrackerQuery): Promise<string | null> =>
+    ipcRenderer.invoke('ninja-unique-url', query),
   mapRegexTrade: (params: {
     tier: number
     avoidTexts: string[]
@@ -1048,6 +1078,8 @@ export const api = {
       defaultPosition?: { fracX: number; fracY: number }
       snapPositions?: { fracX: number; fracY: number }[]
       mode?: 'window' | 'annotation'
+      dismissOnEscape?: boolean
+      dismissOnGameClick?: boolean
     },
   ): Promise<void> => ipcRenderer.invoke('plugins:register-overlay', pluginId, opts),
   pluginOpenOverlay: (pluginId: string): Promise<void> => ipcRenderer.invoke('plugins:open-overlay', pluginId),
@@ -1075,6 +1107,40 @@ export const api = {
       ipcRenderer.removeListener('plugins:media-changed', handler)
       ipcRenderer.send('plugins:media-unwatch')
     }
+  },
+
+  // ── Scalpel Stream ─────────────────────────────────────────────────────────
+  streamGetOverview: (): Promise<import('@shared/contracts/stream').StreamOverview> =>
+    ipcRenderer.invoke(IPC_CHANNELS.STREAM.GET_OVERVIEW),
+  streamEnable: (): Promise<import('@shared/contracts/stream').StreamOverview> =>
+    ipcRenderer.invoke(IPC_CHANNELS.STREAM.ENABLE),
+  streamDisable: (): Promise<import('@shared/contracts/stream').StreamOverview> =>
+    ipcRenderer.invoke(IPC_CHANNELS.STREAM.DISABLE),
+  streamDeleteProfile: (): Promise<import('@shared/contracts/stream').StreamOverview> =>
+    ipcRenderer.invoke(IPC_CHANNELS.STREAM.DELETE_PROFILE),
+  streamPairingCode: (): Promise<import('@shared/contracts/stream').PairingCodeResponse> =>
+    ipcRenderer.invoke(IPC_CHANNELS.STREAM.PAIRING_CODE),
+  streamSetState: (
+    state: import('@shared/contracts/stream').ProfileState,
+  ): Promise<import('@shared/contracts/stream').StreamOverview> =>
+    ipcRenderer.invoke(IPC_CHANNELS.STREAM.SET_STATE, state),
+  streamUpdateSettings: (
+    patch: import('@shared/contracts/stream').StreamSettingsPatch,
+  ): Promise<import('@shared/contracts/stream').StreamOverview> =>
+    ipcRenderer.invoke(IPC_CHANNELS.STREAM.UPDATE_SETTINGS, patch),
+  streamPushNow: (): Promise<import('@shared/contracts/stream').StreamOverview> =>
+    ipcRenderer.invoke(IPC_CHANNELS.STREAM.PUSH_NOW),
+  streamListCharacters: (): Promise<import('@shared/contracts/stream').StreamCharacterOption[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.STREAM.LIST_CHARACTERS),
+  streamClearCapturedGear: (): Promise<import('@shared/contracts/stream').StreamOverview> =>
+    ipcRenderer.invoke(IPC_CHANNELS.STREAM.CLEAR_CAPTURED_GEAR),
+  streamSetCharacterKey: (key: string | null): Promise<import('@shared/contracts/stream').StreamOverview> =>
+    ipcRenderer.invoke(IPC_CHANNELS.STREAM.SET_CHARACTER_KEY, key),
+  onStreamOverview: (cb: (overview: import('@shared/contracts/stream').StreamOverview) => void): (() => void) => {
+    const handler = (_: Electron.IpcRendererEvent, overview: import('@shared/contracts/stream').StreamOverview): void =>
+      cb(overview)
+    ipcRenderer.on(IPC_CHANNELS.STREAM.OVERVIEW_EVENT, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.STREAM.OVERVIEW_EVENT, handler)
   },
 }
 

@@ -9,6 +9,16 @@
  *
  * Emits a compact, interned dataset: a global deduped `mods` array plus a
  * `bases` map of displayBaseType -> group -> ascending tier-index list.
+ * `weights` runs parallel to `pools`: weights[p][group][i] is the spawn weight of
+ * pools[p][group][i] on that pool's bases. It is the value mods_by_base already
+ * resolves per base tag-combo (spawn_weights matched against the base's tags);
+ * generation_weights multipliers (influence/fossil-style) are not applied. Data only,
+ * nothing in the app reads it yet; kept for plugins (rarity, crafting odds).
+ *
+ * For PoE2 it also emits stream-tiers-poe2.json: the same compact shape for the mods
+ * the price-check dataset leaves out (flask/charm pools, rune-influence and abyss
+ * families). Scalpel Stream's item cards read it; it is bundled only, never part of
+ * the manifest or the remote refresh, so it can't change shipped price checks.
  *
  * Source: https://repoe-fork.github.io/ (PoE1) and /poe2/ (PoE2). Build-time
  * only; never bundled into the app. Attribution to RePoE-fork.
@@ -29,19 +39,36 @@ const SOURCES = {
   poe2: 'https://repoe-fork.github.io/poe2/',
 }
 
-/** Pure: join the three upstream objects into the compact dataset. */
-function buildCompact(modsByBase, mods, baseItems) {
+/** Compact one RePoE mod. `withAffix` adds `a` ('p'/'s') from its generation type. */
+function compactMod(m, withAffix) {
+  const out = {
+    n: m.name,
+    l: m.required_level,
+    g: (m.groups && m.groups[0]) || '',
+    s: (m.stats || []).map((s) => [s.id, s.min, s.max]),
+    t: m.text,
+  }
+  if (withAffix && (m.generation_type === 'prefix' || m.generation_type === 'suffix')) out.a = m.generation_type[0]
+  return out
+}
+
+/**
+ * Pure: join the three upstream objects into the compact dataset.
+ * opts.domains: mod domains to keep (default ['item']; the price-check datasets).
+ * opts.withAffix: tag each mod with its generation type (stream file only).
+ */
+function buildCompact(modsByBase, mods, baseItems, opts = {}) {
+  const domains = opts.domains || ['item']
   const modIndex = new Map() // modId -> index into `out.mods`
   const outMods = []
 
   function internMod(modId) {
     if (modIndex.has(modId)) return modIndex.get(modId)
     const m = mods[modId]
-    if (!m || m.domain !== 'item') return -1
-    const stats = (m.stats || []).map((s) => [s.id, s.min, s.max])
-    if (stats.length === 0) return -1
+    if (!m || !domains.includes(m.domain)) return -1
+    if (!m.stats || m.stats.length === 0) return -1
     const idx = outMods.length
-    outMods.push({ n: m.name, l: m.required_level, g: (m.groups && m.groups[0]) || '', s: stats, t: m.text })
+    outMods.push(compactMod(m, opts.withAffix))
     modIndex.set(modId, idx)
     return idx
   }
@@ -54,22 +81,22 @@ function buildCompact(modsByBase, mods, baseItems) {
       const entry = modsByBase[cls][combo]
       // Flatten every family (prefix, suffix, influence/delve/etc.) into one
       // group -> [modId] map; group names are disjoint across families.
+      // The gate value is the mod's spawn weight on this tag-combo.
       const groupToIds = {}
       for (const family of Object.keys(entry.mods || {})) {
         for (const group of Object.keys(entry.mods[family])) {
-          const ids = Object.keys(entry.mods[family][group])
           if (!groupToIds[group]) groupToIds[group] = []
-          groupToIds[group].push(...ids)
+          for (const [id, weight] of Object.entries(entry.mods[family][group])) groupToIds[group].push([id, weight])
         }
       }
       // Resolve to compact indices, drop excluded mods, order ascending by req level.
       const compactGroups = {}
       for (const group of Object.keys(groupToIds)) {
-        const indices = groupToIds[group]
-          .map(internMod)
-          .filter((i) => i >= 0)
-          .sort((a, b) => outMods[a].l - outMods[b].l)
-        if (indices.length > 0) compactGroups[group] = indices
+        const entries = groupToIds[group]
+          .map(([id, w]) => [internMod(id), typeof w === 'number' ? w : 0])
+          .filter(([i]) => i >= 0)
+          .sort((a, b) => outMods[a[0]].l - outMods[b[0]].l)
+        if (entries.length > 0) compactGroups[group] = entries
       }
       if (Object.keys(compactGroups).length === 0) continue
       for (const metaPath of entry.bases || []) {
@@ -81,8 +108,10 @@ function buildCompact(modsByBase, mods, baseItems) {
   }
 
   // Intern identical pools: most bases share an identical group-map, so store the
-  // distinct maps once in `pools` and point each base at its pool index.
+  // distinct maps once in `pools` and point each base at its pool index. Weights are
+  // part of the key, so bases with the same mods but different odds stay apart.
   const pools = []
+  const weights = []
   const poolKey = new Map()
   const bases = {}
   for (const name of Object.keys(baseMaps)) {
@@ -93,13 +122,66 @@ function buildCompact(modsByBase, mods, baseItems) {
     let idx = poolKey.get(key)
     if (idx === undefined) {
       idx = pools.length
-      pools.push(canon)
+      const pool = {}
+      const poolWeights = {}
+      for (const g of Object.keys(canon)) {
+        pool[g] = canon[g].map((e) => e[0])
+        poolWeights[g] = canon[g].map((e) => e[1])
+      }
+      pools.push(pool)
+      weights.push(poolWeights)
       poolKey.set(key, idx)
     }
     bases[name] = idx
   }
 
-  return { schemaVersion: SCHEMA_VERSION, mods: outMods, pools, bases }
+  return { schemaVersion: SCHEMA_VERSION, mods: outMods, pools, weights, bases }
+}
+
+/** Rune-granted influence mods ("Can roll Marksman modifiers"): the tag only exists
+ *  once the rune is socketed, so no mods_by_base combo lists them. Their `type`s
+ *  collide with ordinary groups, so they ladder on their own id family instead. */
+const RUNE_INFLUENCE_ID = /^[A-Z][a-z]+Influence/
+/** Abyss lord desecrated mods: one entry per type, lord and slot, always Tier 1. */
+const ABYSS_ID = /^AbyssMod/
+
+/** Id family: the id minus trailing underscores and its tier index. */
+function idFamily(id) {
+  return id.replace(/_+$/, '').replace(/\d+$/, '')
+}
+
+function idIndex(id) {
+  const m = /(\d+)_*$/.exec(id)
+  return m ? Number(m[1]) : 0
+}
+
+/**
+ * Build the stream-only companion dataset (stream-tiers-poe2.json): flask/charm base
+ * pools plus `families` for mods no base pool lists. Same compact shape as
+ * buildCompact, with its own `mods` array and an `a` affix tag on every mod.
+ */
+function buildStreamTiers(modsByBase, mods, baseItems) {
+  const out = buildCompact(modsByBase, mods, baseItems, { domains: ['flask'], withAffix: true })
+  const families = {}
+  for (const id of Object.keys(mods).sort()) {
+    const m = mods[id]
+    if (!m || !m.stats || m.stats.length === 0) continue
+    if (m.generation_type !== 'prefix' && m.generation_type !== 'suffix') continue
+    let key
+    if (RUNE_INFLUENCE_ID.test(id) && m.domain === 'item') key = idFamily(id)
+    else if (ABYSS_ID.test(id) && m.domain === 'desecrated') key = id
+    else continue
+    if (!families[key]) families[key] = []
+    families[key].push({ id, idx: out.mods.length })
+    out.mods.push(compactMod(m, true))
+  }
+  const sorted = {}
+  for (const key of Object.keys(families).sort()) {
+    sorted[key] = families[key]
+      .sort((a, b) => out.mods[a.idx].l - out.mods[b.idx].l || idIndex(a.id) - idIndex(b.id))
+      .map((e) => e.idx)
+  }
+  return { ...out, families: sorted }
 }
 
 /** RePoE influence family suffix -> the source we badge the row with. GGG's internal
@@ -257,6 +339,45 @@ function sha256(str) {
   return crypto.createHash('sha256').update(str).digest('hex')
 }
 
+/** Above this share of text-less item mods, treat the upstream build as broken. PoE1
+ *  normally sits near 4% (legacy/unused mods); PoE2 went to 100% in Nov 2026. */
+const MAX_NULL_TEXT_RATIO = 0.25
+
+/** A rebuilt desecrated dataset smaller than this share of the committed one is a
+ *  broken upstream, not a real removal. */
+const MIN_DESECRATED_RATIO = 0.5
+
+/**
+ * Throw when upstream mods.json looks broken. A null `text` on every mod blanks tier
+ * text and empties the desecrated dataset; the failed step stops the daily cron before
+ * it opens a PR that would ship that to clients through the remote override.
+ */
+function assertUpstreamSane(game, mods) {
+  let total = 0
+  let missing = 0
+  for (const m of Object.values(mods)) {
+    if (!m || m.domain !== 'item' || !m.stats || m.stats.length === 0) continue
+    total++
+    if (!m.text) missing++
+  }
+  if (total === 0) throw new Error(`${game}: upstream mods.json has no item-domain mods`)
+  if (missing / total > MAX_NULL_TEXT_RATIO) {
+    throw new Error(
+      `${game}: ${missing}/${total} item mods have no text upstream; RePoE-fork looks broken, refusing to write tier data`,
+    )
+  }
+}
+
+/** Throw when the rebuilt desecrated dataset collapsed relative to the committed one. */
+function assertDesecratedSane(next, existing) {
+  if (!existing) return
+  const before = existing.mods.length
+  const after = next.mods.length
+  if (before > 0 && after < before * MIN_DESECRATED_RATIO) {
+    throw new Error(`poe2: desecrated mods dropped ${before} -> ${after}; refusing to write tier data`)
+  }
+}
+
 function httpGet(url, etag) {
   return new Promise((resolve, reject) => {
     const headers = { 'User-Agent': 'Scalpel-TierData' }
@@ -301,6 +422,14 @@ async function main() {
   const perGameHash = {}
   let anyChange = false
 
+  const outPathFor = (game) => path.join(OUT_DIR, `tiers-${game}.json`)
+  const desecPath = path.join(OUT_DIR, 'desecrated-poe2.json')
+  const sourcesPath = path.join(OUT_DIR, 'mod-sources-poe1.json')
+  const streamPath = path.join(OUT_DIR, 'stream-tiers-poe2.json')
+
+  // Phase 1: fetch and sanity-check every game before writing anything, so a broken
+  // upstream for one game can't leave the other half-written.
+  const pending = [] // [game, fetched]
   for (const [game, base] of Object.entries(SOURCES)) {
     const files = ['mods_by_base.json', 'mods.json', 'base_items.json']
     const fetched = {}
@@ -316,13 +445,11 @@ async function main() {
       fetched[f] = JSON.parse(r.body)
       meta.etags[key] = r.etag
     }
-    const outPath = path.join(OUT_DIR, `tiers-${game}.json`)
-    const desecPath = path.join(OUT_DIR, 'desecrated-poe2.json')
-    const sourcesPath = path.join(OUT_DIR, 'mod-sources-poe1.json')
+    const outPath = outPathFor(game)
     if (
       !gameChanged &&
       fs.existsSync(outPath) &&
-      (game !== 'poe2' || fs.existsSync(desecPath)) &&
+      (game !== 'poe2' || (fs.existsSync(desecPath) && fs.existsSync(streamPath))) &&
       (game !== 'poe1' || fs.existsSync(sourcesPath))
     ) {
       perGameHash[game] = sha256(fs.readFileSync(outPath, 'utf8'))
@@ -336,6 +463,17 @@ async function main() {
         meta.etags[`${game}/${f}`] = r.etag
       }
     }
+    assertUpstreamSane(game, fetched['mods.json'])
+    if (game === 'poe2') {
+      const existing = fs.existsSync(desecPath) ? JSON.parse(fs.readFileSync(desecPath, 'utf8')) : null
+      assertDesecratedSane(buildDesecrated(fetched['mods.json']), existing)
+    }
+    pending.push([game, fetched])
+  }
+
+  // Phase 2: build and write.
+  for (const [game, fetched] of pending) {
+    const outPath = outPathFor(game)
     const compact = buildCompact(fetched['mods_by_base.json'], fetched['mods.json'], fetched['base_items.json'])
     if (game === 'poe1') {
       const srcJson = `${JSON.stringify(buildModSources(fetched['mods_by_base.json'], fetched['mods.json']), null, 2)}\n`
@@ -347,11 +485,22 @@ async function main() {
       }
     }
     if (game === 'poe2') {
-      const desecJson = `${JSON.stringify(buildDesecrated(fetched['mods.json']))}\n`
+      const desec = buildDesecrated(fetched['mods.json'])
+      const desecJson = `${JSON.stringify(desec)}\n`
       const desecExisting = fs.existsSync(desecPath) ? fs.readFileSync(desecPath, 'utf8') : null
       if (desecJson !== desecExisting) {
         fs.writeFileSync(desecPath, desecJson, 'utf8')
         console.log(`poe2: wrote desecrated-poe2.json (${JSON.parse(desecJson).mods.length} mods)`)
+      }
+      // Bundled only: not in the manifest, so it never sets anyChange.
+      const stream = buildStreamTiers(fetched['mods_by_base.json'], fetched['mods.json'], fetched['base_items.json'])
+      const streamJson = `${JSON.stringify(stream)}\n`
+      const streamExisting = fs.existsSync(streamPath) ? fs.readFileSync(streamPath, 'utf8') : null
+      if (streamJson !== streamExisting) {
+        fs.writeFileSync(streamPath, streamJson, 'utf8')
+        console.log(
+          `poe2: wrote stream-tiers-poe2.json (${stream.mods.length} mods, ${Object.keys(stream.bases).length} bases, ${Object.keys(stream.families).length} families)`,
+        )
       }
     }
     const json = `${JSON.stringify(compact)}\n`
@@ -395,9 +544,12 @@ if (require.main === module) {
 }
 
 module.exports = {
+  assertDesecratedSane,
+  assertUpstreamSane,
   buildCompact,
   buildDesecrated,
   buildModSources,
+  buildStreamTiers,
   familyToSource,
   normKey,
   stripMarkup,

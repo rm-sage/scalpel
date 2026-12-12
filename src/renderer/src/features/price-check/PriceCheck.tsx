@@ -5,6 +5,7 @@ import { searchSignature } from './search-signature'
 import { getTradeUrls } from '@shared/endpoints'
 import { getGameFeatures } from '@shared/game-features'
 import type { ExchangeDetails } from '@shared/contracts/exchange'
+import type { UniqueTrackerDetails } from '@shared/contracts/unique-tracker'
 import { isVendorExchangeItem } from '@shared/data/trade/bulk-exchange-eligibility'
 import {
   RARITY_COLORS,
@@ -21,8 +22,10 @@ import { FilterChip } from '../../components/primitives/FilterChip'
 import { FaustusBanner } from './FaustusBanner'
 import { AngeBanner } from './AngeBanner'
 import { ExchangePanel } from './ExchangePanel'
+import { PriceTrackerPanel } from './PriceTrackerPanel'
 import { TradeTimeoutBanner } from './TradeTimeoutBanner'
 import { ItemHeader } from './ItemHeader'
+import { craftOfExileUrl } from '@shared/craft-of-exile/craft-of-exile'
 import { getDustInfo } from '../../shared/dust'
 import { CurrencyIcon } from '../../shared/CurrencyIcon'
 import { StatFilterRow } from './StatFilterRow'
@@ -78,6 +81,7 @@ export function PriceCheck({
   onOpenNinja,
 }: PriceCheckProps): JSX.Element {
   const tradeUrls = getTradeUrls(poeVersion)
+  const craftUrl = useMemo(() => craftOfExileUrl(item, poeVersion), [item, poeVersion])
   const features = getGameFeatures(poeVersion)
   const baselineKey = poeVersion === 2 ? 'exalted' : 'chaos'
   const isDivCard = item.itemClass === 'Divination Cards'
@@ -218,7 +222,7 @@ export function PriceCheck({
   const [showSettings, setShowSettings] = useState(false)
   const [listedTime, setListedTime] = useState<ListedTime>('')
   const [priceOption, setPriceOption] = useState<PriceOption>(() => defaultPriceOption(poeVersion))
-  const [statusOption, setStatusOption] = useState<StatusOption>('available')
+  const [statusOption, setStatusOption] = useState<StatusOption>('securable')
   const [resultsView, setResultsView] = useState<ResultsView>('default')
 
   const includeImplicits = shouldIncludeImplicitsInBase(item.rarity, item.corrupted, item.vestigial)
@@ -269,6 +273,34 @@ export function PriceCheck({
     }
   }, [item.baseType, item.itemClass, item.rarity, poeVersion])
 
+  // Price Tracker: league history of the unlinked ninja line for identified
+  // PoE1 uniques worth a divine or more. Main returns null for anything else
+  // (cheap uniques, unpriced ones, PoE2), so the panel simply doesn't render.
+  const [tracker, setTracker] = useState<UniqueTrackerDetails | null>(null)
+  useEffect(() => {
+    setTracker(null)
+    if (poeVersion !== 1 || !((item.rarity === 'Unique' && item.identified) || item.itemClass === 'Viscera')) return
+    let cancelled = false
+    window.api
+      .uniqueTracker({ name: item.name, baseType: item.baseType, modText: [...item.implicits, ...item.explicits] })
+      .then((d) => {
+        if (!cancelled) setTracker(d)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [
+    item.name,
+    item.baseType,
+    item.rarity,
+    item.identified,
+    item.itemClass,
+    item.implicits,
+    item.explicits,
+    poeVersion,
+  ])
+
   // Opening preset (see resolveDefaultPreset): PoE2 Crafting Ready wins where eligible,
   // then BASE_DEFAULT_ITEM_CLASSES force Base, then the "Affixes prechecked" setting --
   // 'default' Bases uniques only, 'base' Bases everything, 'all' ticks every affix.
@@ -276,6 +308,7 @@ export function PriceCheck({
   const baseModeExpandedIndices = useRef<Set<number> | null>(null)
   const keepUncheckedVisible = useRef(false)
   const neverAutoSearch = useRef(false)
+  const [noFadeUnchecked, setNoFadeUnchecked] = useState(false)
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   useEffect(() => {
     if (baseModeApplied.current) return
@@ -283,6 +316,7 @@ export function PriceCheck({
       if (baseModeApplied.current) return
       keepUncheckedVisible.current = !!s.tradeKeepUncheckedVisible
       neverAutoSearch.current = !!s.tradeNeverAutoSearch
+      setNoFadeUnchecked(!!s.tradeNoFadeUnchecked)
       // Seed the per-search dropdowns from the user's global preferences --
       // except for primary-currency items, where pricing in the same currency
       // is meaningless. Override to the OTHER primary currency so the user
@@ -520,6 +554,7 @@ export function PriceCheck({
         dustInfo={getDustInfo(item)}
         areaLevel={item.monsterLevel}
         heistJobs={item.heistJobs}
+        craftUrl={craftUrl}
         onOpenWiki={onOpenWiki}
         onOpenPoeDb={onOpenPoeDb}
         onOpenNinja={onOpenNinja}
@@ -814,6 +849,7 @@ export function PriceCheck({
                 {visibleStats.map(({ f, i }, rowIdx) => (
                   <Fragment key={i}>
                     <StatFilterRow
+                      fadeUnchecked={!noFadeUnchecked}
                       f={f}
                       i={i}
                       rowIdx={rowIdx}
@@ -949,6 +985,14 @@ export function PriceCheck({
               </button>
             )}
           </div>
+        )}
+
+        {tracker && (
+          <PriceTrackerPanel
+            key={`${item.name}|${item.baseType}`}
+            details={tracker}
+            onOpenNinja={tracker.ninjaUrl ? () => window.api.openExternal(tracker.ninjaUrl!) : onOpenNinja}
+          />
         )}
 
         {showExchangePanel ? (

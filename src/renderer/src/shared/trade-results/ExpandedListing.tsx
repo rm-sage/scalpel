@@ -23,6 +23,15 @@ interface ExpandedListingProps {
 }
 
 function copyItemToClipboard(d: Listing['itemData'] & {}, rarity: string, btn: HTMLElement): void {
+  navigator.clipboard.writeText(d.copyText ?? fallbackCopyText(d, rarity))
+  btn.textContent = 'Copied!'
+  setTimeout(() => {
+    btn.textContent = 'Copy to Clipboard'
+  }, 1500)
+}
+
+/** Minimal text for a listing main could not render GGG's copy text for (#697). */
+function fallbackCopyText(d: Listing['itemData'] & {}, rarity: string): string {
   const lines: string[] = []
   lines.push(`Rarity: ${rarity}`)
   if (d.name && d.name !== d.baseType) lines.push(d.name)
@@ -51,11 +60,9 @@ function copyItemToClipboard(d: Listing['itemData'] & {}, rarity: string, btn: H
     lines.push('--------')
     for (const mod of d.explicitMods) lines.push(mod)
   }
-  navigator.clipboard.writeText(lines.join('\n'))
-  btn.textContent = 'Copied!'
-  setTimeout(() => {
-    btn.textContent = 'Copy to Clipboard'
-  }, 1500)
+  // Veiled affixes copy as the in-game line so a pasted listing parses as veiled.
+  for (const slot of d.veiledSlots ?? []) lines.push(slot === 'prefix' ? 'Veiled Prefix' : 'Veiled Suffix')
+  return lines.join('\n')
 }
 
 export function ExpandedListing({ listing: l, itemClass, itemName, itemRarity }: ExpandedListingProps): JSX.Element {
@@ -329,7 +336,7 @@ export function ExpandedListing({ listing: l, itemClass, itemName, itemRarity }:
         )}
 
         {/* Explicit mods */}
-        {d.explicitMods && d.explicitMods.length > 0 && (
+        {((d.explicitMods?.length ?? 0) > 0 || (d.veiledSlots?.length ?? 0) > 0) && (
           <div className="mt-[2px] pt-1 w-full" style={MOD_SEPARATOR}>
             {(() => {
               const fracturedSet = new Set(d.fracturedMods ?? [])
@@ -337,7 +344,7 @@ export function ExpandedListing({ listing: l, itemClass, itemName, itemRarity }:
               const craftedSet = new Set(d.craftedMods ?? [])
               const desecratedSet = new Set(d.desecratedMods ?? [])
               const tiers = d.modTiers
-              const mods = d.explicitMods!
+              const mods = d.explicitMods ?? []
               const fractured = mods.filter((m) => fracturedSet.has(m))
               const prefixes = mods.filter((m) => !fracturedSet.has(m) && tiers?.[m]?.tier?.startsWith('P'))
               const suffixes = mods.filter((m) => !fracturedSet.has(m) && tiers?.[m]?.tier?.startsWith('S'))
@@ -364,6 +371,12 @@ export function ExpandedListing({ listing: l, itemClass, itemName, itemRarity }:
                 />
               ))
             })()}
+            {/* Unrevealed veiled affixes, last like in game (#693) */}
+            {d.veiledSlots?.map((_, vi) => (
+              <div key={`veiled-${vi}`} className="text-[10px] text-text-dim text-center">
+                Veiled Mod
+              </div>
+            ))}
           </div>
         )}
 
@@ -373,7 +386,11 @@ export function ExpandedListing({ listing: l, itemClass, itemName, itemRarity }:
             {d.identified === false && <div className="text-[10px] text-[#ef5350] font-semibold">Unidentified</div>}
             {d.mirrored && <div className="text-[10px] text-[#8787FE] font-semibold">Mirrored</div>}
             {d.sanctified && <div className="text-[10px] text-[#e7b356] font-semibold">Sanctified</div>}
-            {d.corrupted && <div className="text-[10px] text-[#ef5350] font-semibold">Corrupted</div>}
+            {d.corrupted && (
+              <div className="text-[10px] text-[#ef5350] font-semibold">
+                {d.twiceCorrupted ? 'Twice Corrupted' : 'Corrupted'}
+              </div>
+            )}
           </div>
         )}
       </div>
