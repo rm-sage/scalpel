@@ -28,6 +28,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write # keep-alive step re-enables this workflow
 
 jobs:
   sync:
@@ -37,6 +38,18 @@ jobs:
     # scheduled sync failed at `npm ci` -> postinstall -> electron-rebuild.)
     runs-on: windows-2022
     steps:
+      # GitHub disables scheduled workflows after 60 days without repo activity, and a
+      # sync that fails every day IS no activity: the 1.0.5 conflict went unresolved
+      # until GitHub switched this job off on 2026-11-07. Re-enabling an
+      # already-active workflow resets that clock. First, so that no later failure can
+      # skip it; non-fatal, so that it can't block a sync either.
+      - name: Keep this schedule alive
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/auto-sync.yml/enable"
+
       - name: Checkout fork main
         uses: actions/checkout@v5
         with:

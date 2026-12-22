@@ -92,8 +92,11 @@ git tag vX.Y.Z-rmsage.N && git push origin vX.Y.Z-rmsage.N   # triggers release.
 
 - **Enable Actions on the fork.** GitHub disables a fork's workflows by default
   (Actions tab → "I understand my workflows, go ahead and enable them"). Scheduled
-  workflows also auto-disable after 60 days of repo inactivity — a manual dispatch or
-  any push re-arms them.
+  workflows also auto-disable after 60 days of repo inactivity; auto-sync's first step
+  re-enables itself on every run to prevent that. If it does get disabled, re-enable it
+  explicitly (`gh workflow enable auto-sync.yml`) and confirm a `schedule` run appears the
+  next day. The state reading `active` is not proof: after the 2026-12-11 push it said
+  `active`, yet no scheduled run fired for the next ten days.
 - **Add a `RELEASE_PAT` secret.** A fine-grained PAT with `contents: write` on this
   repo. The sync pushes the release tag with it because a tag pushed by the default
   `GITHUB_TOKEN` does **not** trigger `release.yml`.
