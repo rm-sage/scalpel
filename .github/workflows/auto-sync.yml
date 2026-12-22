@@ -28,9 +28,24 @@ concurrency:
 
 permissions:
   contents: write
-  actions: write # keep-alive step re-enables this workflow
 
 jobs:
+  # GitHub disables scheduled workflows after 60 days without repo activity, and a
+  # sync that fails every day IS no activity: the 1.0.5 conflict went unresolved until
+  # GitHub switched this workflow off on 2026-11-07. Re-enabling an already-active
+  # workflow resets that clock. Its own job, so that a failing sync can't skip it and
+  # so that `actions: write` is never available to the sync job, which runs upstream's
+  # code (npm ci, tests, build). Keep it free of checkouts and repo scripts.
+  keep-alive:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/auto-sync.yml/enable"
+
   sync:
     # Pinned: windows-latest rotated to an image where node-gyp can't locate
     # Visual Studio to rebuild active-win. windows-2022 has the working toolchain.
@@ -38,18 +53,6 @@ jobs:
     # scheduled sync failed at `npm ci` -> postinstall -> electron-rebuild.)
     runs-on: windows-2022
     steps:
-      # GitHub disables scheduled workflows after 60 days without repo activity, and a
-      # sync that fails every day IS no activity: the 1.0.5 conflict went unresolved
-      # until GitHub switched this job off on 2026-11-07. Re-enabling an
-      # already-active workflow resets that clock. First, so that no later failure can
-      # skip it; non-fatal, so that it can't block a sync either.
-      - name: Keep this schedule alive
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/auto-sync.yml/enable"
-
       - name: Checkout fork main
         uses: actions/checkout@v5
         with:
