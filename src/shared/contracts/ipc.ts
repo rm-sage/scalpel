@@ -104,6 +104,8 @@ export const IPC_CHANNELS = {
     REMOTE_HAND_FOCUS: 'regex-remote:hand-focus',
     REMOTE_MOUNT_STATE: 'regex-remote:mount-state',
     REMOTE_MOUNT_CHANGED_EVENT: 'regex-remote:mount-changed',
+    REMOTE_CONTENT_HEIGHT: 'regex-remote:content-height',
+    REMOTE_RESET_POSITIONS: 'regex-remote:reset-positions',
   },
 
   OVERLAY: {
@@ -127,6 +129,7 @@ export const IPC_CHANNELS = {
     OPEN_SETTINGS_EVENT: 'open-settings',
     OPEN_VIEW_EVENT: 'open-view',
     OVERLAY_HIDE_EVENT: 'overlay-hide',
+    OVERLAY_HIDE_PROGRESS: 'overlay-hide-progress',
     OVERLAY_SHOW_EVENT: 'overlay-show',
     GAME_BOUNDS_EVENT: 'game-bounds',
     OVERLAY_DETACH_EVENT: 'overlay-detach',
