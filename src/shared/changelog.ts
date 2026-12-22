@@ -1,5 +1,29 @@
 export const CHANGELOG: { version: string; notes: string[] }[] = [
   {
+    version: '1.0.9',
+    notes: [
+      'Added support for the PoE2 1.0 league, Conquerors of Wraeclast.',
+      'Price checks now support PoE2 1.0 Tower Shields, Crest Shields, Targes, Traps, Daggers and Swords.',
+      'Updated PoE2 unique and currency exchange data for 1.0.',
+      'Price checks now remember your filters for the last 10 items you adjusted.',
+      'Added a Reset chip to price checks to go back to the default filters.',
+      'Added a currency chip to price checks; click it to cycle the buyout currency.',
+      'The PoE2 divine rate in price checks now rotates between exalted and chaos.',
+      'Regex Remote now opens one pad per regex category, stacked beside your stash.',
+      'Regex Remote pads now remember where you drag them.',
+      'Added a "Reset pad positions" button for Regex Remote.',
+      'Added more preset colors, plus a custom color picker.',
+      'Updated PoE2 mod tiers for 1.0.',
+      'Added logging to help track down overlay freezes.',
+      'Bug reports now include your graphics card and driver version.',
+      'Fixed PoE2 Waystone price checks returning no results.',
+      'Fixed "more Spell Damage" finding no listings on PoE2 wands and foci.',
+      'Fixed "increased Critical Hit Chance" finding no listings on PoE2 weapons.',
+      'Fixed Avatar of Fire, Ancestral Bond and Whispers of Doom finding no listings in PoE2.',
+      'Fixed active filter chips staying gold on other themes.',
+    ],
+  },
+  {
     version: '1.0.8',
     notes: [
       'Price checks now default to instant buyout listings.',

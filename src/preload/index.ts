@@ -276,6 +276,8 @@ export const api = {
   regexRemoteApply: (presetId: string): void => ipcRenderer.send('regex-remote:apply', presetId),
   closeRegexRemote: (): void => ipcRenderer.send('regex-remote:close'),
   regexRemoteHandFocus: (): void => ipcRenderer.send('regex-remote:hand-focus'),
+  regexRemoteContentHeight: (px: number): void => ipcRenderer.send('regex-remote:content-height', px),
+  resetRegexRemotePositions: (): void => ipcRenderer.send('regex-remote:reset-positions'),
   regexRemoteMountState: (): Promise<boolean> => ipcRenderer.invoke('regex-remote:mount-state'),
   onRegexRemoteMountChanged: (cb: (flush: boolean) => void): (() => void) => {
     const handler = (_: Electron.IpcRendererEvent, flush: boolean): void => cb(flush)
@@ -375,6 +377,7 @@ export const api = {
     ipcRenderer.on('overlay-hide', handler)
     return () => ipcRenderer.removeListener('overlay-hide', handler)
   },
+  reportOverlayHide: (stage: 'received' | 'painted'): void => ipcRenderer.send('overlay-hide-progress', stage),
   onOverlayShow: (cb: () => void): (() => void) => {
     const handler = (): void => cb()
     ipcRenderer.on('overlay-show', handler)
@@ -513,6 +516,7 @@ export const api = {
       }>
       league: string
       chaosPerDivine?: number
+      poe2ChaosPerDivine?: number
       divineGraph?: (number | null)[]
       unidCandidates?: Array<{ name: string; chaosValue: number }>
       sessionId: number

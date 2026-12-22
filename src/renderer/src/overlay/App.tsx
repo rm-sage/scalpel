@@ -170,6 +170,7 @@ export default function App(): JSX.Element {
     }>
     league: string
     chaosPerDivine?: number
+    poe2ChaosPerDivine?: number
     divineGraph?: (number | null)[]
     unidCandidates?: Array<{ name: string; chaosValue: number }>
     sessionId: number
@@ -365,11 +366,17 @@ export default function App(): JSX.Element {
       window.api.onNoFilterLoaded(() => setView('no-filter')),
       window.api.onNoItemInClipboard(() => setView('no-item')),
       window.api.onOverlayHide(() => {
+        window.api.reportOverlayHide('received')
         cancelDragRef.current?.()
         setClosing(true)
         setTimeout(() => {
           setClosing(false)
           setView('idle')
+          // The second frame only starts once the one without the panel is out, so a
+          // late report means painting is stuck even though this code is running.
+          // A covered window gets no frames at all, which is not a stall.
+          if (document.hidden) window.api.reportOverlayHide('painted')
+          else requestAnimationFrame(() => requestAnimationFrame(() => window.api.reportOverlayHide('painted')))
         }, 150)
       }),
       window.api.onOpenSettings(() => setView('setup')),
@@ -1030,6 +1037,7 @@ export default function App(): JSX.Element {
                       league={priceCheckData.league}
                       poeVersion={poeVersion ?? 1}
                       chaosPerDivine={priceCheckData.chaosPerDivine}
+                      poe2ChaosPerDivine={priceCheckData.poe2ChaosPerDivine}
                       divineGraph={priceCheckData.divineGraph}
                       unidCandidates={priceCheckData.unidCandidates}
                       sessionId={priceCheckData.sessionId}
