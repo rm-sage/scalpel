@@ -1,14 +1,17 @@
 import { FilterChip } from '@renderer/components/primitives/FilterChip'
 import { type PriceOption, getPriceOptions } from './search-settings'
+import { m } from '@shared/paraglide/messages.js'
 
 const CYCLE: Record<1 | 2, readonly PriceOption[]> = {
   1: ['chaos_divine', 'chaos', 'divine'],
-  2: ['exalted_divine', 'exalted', 'chaos', 'divine'],
+  2: ['exalted_divine', 'exalted_equivalent', 'exalted', 'chaos', 'divine'],
 }
 
 const LABELS: Partial<Record<PriceOption, string>> = {
   chaos_divine: 'Chaos/Div',
   exalted_divine: 'Ex/Div',
+  // Every currency, like the trade site's default "Exalted Orb Equivalent".
+  exalted_equivalent: 'All',
   exalted: 'Ex',
   chaos: 'Chaos',
   divine: 'Div',
@@ -53,7 +56,7 @@ export function BuyoutCurrencyChip({
       }
       active
       onClick={() => onChange(next)}
-      title={`Buyout currency: ${fullLabel(value)}. Click to change.`}
+      title={m.price_check_buyout_title({ currency: fullLabel(value) })}
     />
   )
 }

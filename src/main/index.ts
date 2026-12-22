@@ -76,6 +76,7 @@ import {
 import { getStreamRuntime } from './handlers/stream'
 import { initLearning } from './learning'
 import { initMainLocale } from './locale'
+import { getLocale } from '@shared/paraglide/runtime.js'
 import { flushAll as flushPluginStorage } from './plugins/storage'
 import { registerCheatSheetProtocol } from './cheat-sheet-protocol'
 import { registerScalpelInternalProtocol, registerScalpelInternalSchemePrivileges } from './plugins/protocol'
@@ -563,7 +564,7 @@ app.whenReady().then(() => {
         .then((item) => {
           if (!item?.name) return
           const version = store.get(PROFILE_VERSION_KEY) === 2 ? 2 : 1
-          return shell.openExternal(externalLinkUrl(target, item, version))
+          return shell.openExternal(externalLinkUrl(target, item, version, getLocale()))
         })
         .catch((e) => recordMainDiagnostic('open-external-link', e))
         .finally(() => {
@@ -613,6 +614,7 @@ app.whenReady().then(() => {
         platform().windowTracker.focusTarget()
       } catch {}
     },
+    onRepositioned: (key) => getRegexRemotePad(key)?.send('regex-remote:mount-changed', padFlushLeft(key)),
     getTargetBounds: () => platform().windowTracker.targetBounds,
     getPanelState: () => getCurrentPanelState(),
   })
@@ -731,6 +733,9 @@ app.on('will-quit', () => {
   // Let Electron finish shutting down its child processes before the AppImage
   // runtime unmounts their executables. app.exit() interrupts that teardown.
 })
+
+// macOS reopens the running app instead of starting a second instance.
+app.on('activate', () => showAppWindow())
 
 app.on('window-all-closed', () => {
   /* intentional - overlay is hidden, not destroyed */

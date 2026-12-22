@@ -3,15 +3,14 @@
 /** Path of Exile website (login, trade search pages) */
 export const POE_WEBSITE = 'https://www.pathofexile.com'
 
-/** Version-aware trade URLs. PoE2 uses the /trade2 path prefix for both API and
- *  browser, but only the browser URLs take a `poe2/` realm segment between
- *  search/exchange and the league -- API paths omit it. This matches Exiled
- *  Exchange 2's wiring, cross-checked against live requests from the PoE2 trade
- *  site. /fetch, /data/stats, and /data/leagues differ only in the prefix. */
+/** PoE2 browser trade pages use pathofexile2.com, while API calls stay on
+ *  the legacy /api/trade2 endpoints to preserve the existing login flow. */
 export function getTradeUrls(version: 1 | 2): {
   search: (league: string) => string
   exchange: (league: string) => string
   fetch: (ids: string, queryId: string) => string
+  /** Travel to Hideout / Direct Whisper: POST a listing's token. */
+  whisper: string
   stats: string
   leagues: string
   webSearch: (league: string, queryId: string) => string
@@ -20,12 +19,13 @@ export function getTradeUrls(version: 1 | 2): {
   const prefix = version === 2 ? 'trade2' : 'trade'
   const webRealm = version === 2 ? 'poe2/' : ''
   const apiBase = `${POE_WEBSITE}/api/${prefix}`
-  const webBase = `${POE_WEBSITE}/${prefix}`
+  const webBase = version === 2 ? 'https://pathofexile2.com/trade' : `${POE_WEBSITE}/trade`
   const enc = encodeURIComponent
   return {
     search: (l) => `${apiBase}/search/${enc(l)}`,
     exchange: (l) => `${apiBase}/exchange/${enc(l)}`,
     fetch: (ids, qid) => `${apiBase}/fetch/${ids}?query=${qid}`,
+    whisper: `${apiBase}/whisper`,
     stats: `${apiBase}/data/stats`,
     leagues: `${apiBase}/data/leagues`,
     webSearch: (l, id) => `${webBase}/search/${webRealm}${enc(l)}/${id}`,

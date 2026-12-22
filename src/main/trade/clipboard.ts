@@ -221,17 +221,30 @@ export function parseItemText(rawText: string): PoeItem | null {
   const itemClassLine = headerLines.find((l) => l.startsWith('Item Class:'))
   const rarityLine = headerLines.find((l) => l.startsWith('Rarity:'))
 
-  if (!itemClassLine) return null
+  // A gem copied from the PoE2 Skills panel (a socketed meta gem like Cast on
+  // Elemental Ailment) prints no Item Class line, only "Rarity: Gem". Infer the
+  // class from the tag line so the copy still parses instead of opening blank.
+  const inferredGemClass =
+    !itemClassLine && rarityLine === 'Rarity: Gem'
+      ? (sections[1] ?? '')
+          .split('\n')[0]
+          .split(',')
+          .some((t) => t.trim() === 'Support')
+        ? 'Support Gems'
+        : 'Skill Gems'
+      : null
+
+  if (!itemClassLine && !inferredGemClass) return null
 
   // Normalize variant class names to canonical forms
-  const rawItemClass = itemClassLine.replace('Item Class:', '').trim()
+  const rawItemClass = inferredGemClass ?? itemClassLine!.replace('Item Class:', '').trim()
   const itemClass = rawItemClass === 'DivinationCard' ? 'Divination Cards' : rawItemClass
   // 3.30 Viscera print no Rarity line at all: the name follows the class line
   // directly. Trade lists them as rarity Normal, so that is what they parse as.
   const rarity = (rarityLine ? rarityLine.replace('Rarity:', '').trim() : 'Normal') as ItemRarity
 
   // Name and base type follow rarity
-  const afterRarity = headerLines.slice(headerLines.indexOf(rarityLine ?? itemClassLine) + 1)
+  const afterRarity = headerLines.slice(headerLines.indexOf((rarityLine ?? itemClassLine)!) + 1)
   const name = afterRarity[0] ?? ''
   // PoE2 uncut gems inline the gem level in the name: "Uncut Skill Gem (Level 20)".
   // Keep the suffix on `name` (bulk-exchange IDs are per-level, so we need the
@@ -510,17 +523,15 @@ export function parseItemText(rawText: string): PoeItem | null {
   const reqDex = extractNum(allLines, 'Dex:') ?? 0
   const reqInt = extractNum(allLines, 'Int:') ?? 0
 
-  // "Requires Level" from the requirements section. Scoped to that section rather
-  // than read off allLines because gems print a `Level:` line in their property
-  // block *before* the requirements section -- an unscoped extractNum takes the
-  // first match and would return the gem level (parsed separately above).
+  // Scope PoE1's Level: to Requirements: so a gem's own level cannot win.
+  // PoE2 puts the level first on one line, e.g. "Requires: Level 24 (unmet), 20 Str".
   const reqSection = sections.find((s) => s.includes('Requirements:'))
   const requiredLevel = reqSection
     ? (extractNum(
         reqSection.split('\n').map((l) => l.trim()),
         'Level:',
       ) ?? undefined)
-    : undefined
+    : (extractNum(allLines, 'Requires: Level ') ?? undefined)
 
   // Sockets
   const socketLine = allLines.find((l) => l.startsWith('Sockets:'))

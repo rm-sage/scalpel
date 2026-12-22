@@ -1,4 +1,5 @@
 import { Down, Up } from '@icon-park/react'
+import type { TradeActionResult } from '@shared/types'
 import type { Listing } from '../trade-types'
 import { ExpandedListing } from './ExpandedListing'
 import { formatTimeAgo } from './constants'
@@ -8,8 +9,13 @@ import { usePoeVersion } from '../poe-version-context'
 import type { ResultsView } from '../trade-settings'
 import { zebraRowBg } from '../utils'
 import { CurrencyIcon } from '../CurrencyIcon'
-import { formatPriceTooltip } from '../currency-short-labels'
 import { HoverTooltip } from '../HoverTooltip'
+import { type ChaosRates, priceTooltip } from './chaos-equivalent'
+import { m } from '@shared/paraglide/messages.js'
+
+/** A trade action button's state: in flight, or the last outcome for that listing
+ *  (with GGG's message when it failed, so the tooltip survives a remount). */
+export type TradeActionStatus = { status: 'pending' } | TradeActionResult
 
 export function TradeListings({
   listings,
@@ -28,6 +34,7 @@ export function TradeListings({
   onLoadMore,
   loadingMore,
   resultsView = 'default',
+  chaosRates,
 }: {
   listings: Listing[]
   total: number | null
@@ -40,13 +47,15 @@ export function TradeListings({
   /** Trade actions (Travel to Hideout / Whisper) render only when the caller wires
    *  these up. The regex tool deliberately omits them, so all three are optional. */
   loggedIn?: boolean
-  actionStatus?: Record<string, 'pending' | 'success' | 'failed'>
-  setActionStatus?: React.Dispatch<React.SetStateAction<Record<string, 'pending' | 'success' | 'failed'>>>
+  actionStatus?: Record<string, TradeActionStatus>
+  setActionStatus?: React.Dispatch<React.SetStateAction<Record<string, TradeActionStatus>>>
   queryId: string | null
   league: string
   onLoadMore?: () => void
   loadingMore?: boolean
   resultsView?: ResultsView
+  /** PoE2 rates for the "≈ N chaos" part of each price tooltip; omitted, none. */
+  chaosRates?: ChaosRates
 }): JSX.Element {
   const poeVersion = usePoeVersion()
   const openAll = resultsView === 'open-all'
@@ -59,7 +68,7 @@ export function TradeListings({
         // area), so it stays put on scroll. `-top` lifts it above the list top.
         <div className="absolute right-3 -top-[3px] z-10 pointer-events-none">
           <span className="rounded-full bg-black/50 px-[8px] py-[2px] text-[9px] font-semibold text-text-dim">
-            {matchCount} {matchCount === 1 ? 'Match' : 'Matches'}
+            {matchCount === 1 ? m.trade_match_one({ count: matchCount }) : m.trade_match_many({ count: matchCount })}
           </span>
         </div>
       )}
@@ -148,7 +157,7 @@ export function TradeListings({
 
                 {/* Price */}
                 {l.price ? (
-                  <HoverTooltip text={formatPriceTooltip(l.price.amount, l.price.currency)} className="shrink-0">
+                  <HoverTooltip text={priceTooltip(l.price.amount, l.price.currency, chaosRates)} className="shrink-0">
                     <span
                       className="flex items-center justify-center gap-1 font-bold text-sm font-[inherit] bg-black/30 rounded-full px-[10px] py-[3px]"
                       style={{ minWidth: priceChipMinWidth }}
@@ -162,14 +171,14 @@ export function TradeListings({
                     className="flex items-center justify-center shrink-0 text-text-dim text-[11px] bg-black/30 rounded-full px-[10px] py-[3px]"
                     style={{ minWidth: priceChipMinWidth }}
                   >
-                    No price
+                    {m.trade_no_price()}
                   </span>
                 )}
 
                 {l.itemData?.memoryStrands != null && (
                   <span className="shrink-0 rounded-full bg-black/30 px-[8px] py-[2px] text-[10px] font-semibold text-[#00e0be]">
                     {l.itemData.memoryStrands}
-                    {compact ? '' : ' Strands'}
+                    {compact ? '' : m.trade_strands_suffix()}
                   </span>
                 )}
 
@@ -233,43 +242,50 @@ export function TradeListings({
                 {/* Trade actions - only show when logged in */}
                 {loggedIn &&
                   (() => {
-                    const status = actionStatus[l.id]
+                    const action = actionStatus[l.id]
+                    const status = action?.status
                     const isActing = status === 'pending'
-                    const isDone = status === 'success' || status === 'failed'
-                    const label = l.instantBuyout
-                      ? isActing
-                        ? 'Traveling...'
-                        : isDone
-                          ? status === 'success'
-                            ? 'Success'
-                            : 'Failed'
-                          : 'Travel to Hideout'
-                      : isActing
-                        ? 'Whispering...'
-                        : isDone
-                          ? status === 'success'
-                            ? 'Whisper Sent'
-                            : 'Failed'
-                          : 'Whisper'
+                    const hasOutcome = status === 'success' || status === 'failed' || status === 'in-demand'
+                    const idleLabel = l.instantBuyout ? m.trade_travel_to_hideout() : m.price_check_whisper()
+                    const label = isActing
+                      ? l.instantBuyout
+                        ? m.trade_traveling()
+                        : m.trade_whispering()
+                      : status === 'success'
+                        ? l.instantBuyout
+                          ? m.trade_success()
+                          : m.trade_whisper_sent()
+                        : status === 'failed'
+                          ? m.trade_failed()
+                          : status === 'in-demand'
+                            ? m.trade_in_demand()
+                            : idleLabel
+                    const tooltip =
+                      action?.status === 'failed'
+                        ? action.message
+                        : status === 'in-demand'
+                          ? m.trade_in_demand_title()
+                          : l.instantBuyout
+                            ? m.trade_visit_hideout_title()
+                            : m.trade_send_whisper_title()
                     return (
                       <button
                         onClick={async (e) => {
                           e.stopPropagation()
                           if (isActing || !queryId) return
-                          setActionStatus((prev) => ({ ...prev, [l.id]: 'pending' }))
+                          setActionStatus((prev) => ({ ...prev, [l.id]: { status: 'pending' } }))
+                          let result: TradeActionResult
                           try {
-                            if (l.instantBuyout) {
-                              await window.api.visitHideout(queryId, l.id, league)
-                            } else {
-                              await window.api.whisperSeller(queryId, l.id, league)
-                            }
-                            setActionStatus((prev) => ({ ...prev, [l.id]: 'success' }))
+                            result = l.instantBuyout
+                              ? await window.api.visitHideout(queryId, l.id, league)
+                              : await window.api.whisperSeller(queryId, l.id, league)
                           } catch {
-                            setActionStatus((prev) => ({ ...prev, [l.id]: 'failed' }))
+                            result = { status: 'failed', message: m.trade_request_failed_fallback() }
                           }
+                          setActionStatus((prev) => ({ ...prev, [l.id]: result }))
                         }}
                         disabled={isActing}
-                        title={l.instantBuyout ? 'Visit hideout via trade site' : 'Send whisper via trade site'}
+                        title={tooltip}
                         className="px-2 py-[3px] text-[9px] font-semibold border-none rounded-[3px] shrink-0 whitespace-nowrap"
                         style={{
                           background:
@@ -277,19 +293,21 @@ export function TradeListings({
                               ? 'rgba(40,80,40,0.4)'
                               : status === 'failed'
                                 ? 'rgba(100,35,35,0.4)'
-                                : 'rgba(255,255,255,0.06)',
-                          color: status === 'success' ? '#fff' : status === 'failed' ? '#fff' : 'var(--text-dim)',
+                                : status === 'in-demand'
+                                  ? 'rgba(110,80,20,0.45)'
+                                  : 'rgba(255,255,255,0.06)',
+                          color: hasOutcome ? '#fff' : 'var(--text-dim)',
                           cursor: isActing ? 'default' : 'pointer',
                           opacity: isActing ? 0.6 : 1,
                         }}
                         onMouseEnter={(e) => {
-                          if (!isActing && !isDone) {
+                          if (!isActing && !hasOutcome) {
                             e.currentTarget.style.background = 'rgba(255,255,255,0.12)'
                             e.currentTarget.style.color = 'var(--text)'
                           }
                         }}
                         onMouseLeave={(e) => {
-                          if (!isActing && !isDone) {
+                          if (!isActing && !hasOutcome) {
                             e.currentTarget.style.background = 'rgba(255,255,255,0.06)'
                             e.currentTarget.style.color = 'var(--text-dim)'
                           }
@@ -324,7 +342,7 @@ export function TradeListings({
         })}
         {total != null && total > listings.length && (
           <div className="px-[10px] py-1 text-[9px] text-text-dim text-center">
-            Showing {listings.length} of {total} results
+            {m.trade_showing_results({ shown: listings.length, total })}
             {onLoadMore && (
               <button
                 style={{ marginLeft: 6 }}
@@ -338,7 +356,7 @@ export function TradeListings({
                   e.currentTarget.style.background = 'rgba(255,255,255,0.06)'
                 }}
               >
-                {loadingMore ? 'Loading...' : 'Load more'}
+                {loadingMore ? m.trade_loading() : m.trade_load_more()}
               </button>
             )}
           </div>

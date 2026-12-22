@@ -1,6 +1,6 @@
 {
   "name": "scalpel",
-  "version": "1.0.9-rmsage.1",
+  "version": "1.1.0-rmsage.1",
   "description": "Path of Exile's First Fourth-Party Tool",
   "author": "Scalpel",
   "license": "AGPL-3.0-only",
@@ -22,6 +22,7 @@
     "build-tier-data": "node scripts/build-tier-data.js",
     "build-defence-bounds": "node scripts/build-defence-bounds.js",
     "sync-regex": "node scripts/sync-poe-re-data.js",
+    "sync-regex:tr": "node scripts/sync-poe2-tr-regex.mjs",
     "sync-prefabs": "node scripts/sync-prefabs.js",
     "sync-league": "node scripts/sync-league-data.js && node scripts/sync-div-map-drops.js",
     "sync-div-map-drops": "node scripts/sync-div-map-drops.js",
@@ -29,6 +30,7 @@
     "sync-stream-keystones": "node scripts/sync-stream-keystones.js",
     "sync-icons": "npm --prefix packages/item-data run sync:poe1 --",
     "dist:win": "npm run build && electron-builder --win --x64",
+    "dist:mac": "npm run build && electron-builder --mac dmg --arm64",
     "dist:linux": "npm run build && electron-builder --linux AppImage --x64",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.e2e.json",
     "postinstall": "node scripts/postinstall.js",
@@ -115,6 +117,19 @@
       "target": "nsis",
       "icon": "resources/icon.ico",
       "signAndEditExecutable": true
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.utilities",
+      "icon": "resources/icon.icns",
+      "identity": null,
+      "hardenedRuntime": false,
+      "extendInfo": {
+        "LSUIElement": true
+      }
+    },
+    "dmg": {
+      "artifactName": "Scalpel-${arch}.${ext}"
     },
     "linux": {
       "target": [
