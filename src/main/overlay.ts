@@ -6,12 +6,14 @@ import { guardNativeListener, recordMainBreadcrumb, registerDiagnosticProvider }
 import { setGameAttached } from './game-presence'
 import { getPoeVersion, setPoeVersion } from './game-state'
 import { createOverlayCloseWatch, type OverlayCloseStage } from './overlay-close-watch'
+import { onOverlayFailure } from './windowing/overlay-failure'
 import { loadTierData, refreshTierData } from './tier-data'
 import { loadPremiumMods, refreshPremiumMods } from './premium-mods'
 import { loadEndgameFilterSupport, refreshEndgameFilterSupport } from './trade/endgame-filter-support'
 import {
   closeAllOverlaysOnPoeExit,
   hideOverlaysOnGameClick,
+  isAnyScalpelBrowserWindowFocused,
   isAnyScalpelWindowFocused,
   isInsideAnySecondaryOverlay,
 } from './windowing'
@@ -26,6 +28,7 @@ const { cursor, input, traits, windowTracker } = platform()
 let overlayWindow: BrowserWindow | null = null
 let unmapMainOverlay: (() => void) | null = null
 let overlayVisible = false
+let rendererFailed = false
 let mouseOverPanel = false
 let closeOnClickOutside = false
 let interactiveLocked = false
@@ -82,7 +85,11 @@ const panelRectsBySender = new Map<number, PanelEntry>()
 
 function flatPanelRects(): PhysRect[] {
   const out: PhysRect[] = []
-  for (const entry of panelRectsBySender.values()) out.push(...entry.rects)
+  for (const [id, entry] of panelRectsBySender) {
+    // A crashed secondary renderer can't send clear-panel-rect on unmount.
+    if (entry.win.isDestroyed()) panelRectsBySender.delete(id)
+    else out.push(...entry.rects)
+  }
   return out
 }
 
@@ -154,7 +161,9 @@ ipcMain.on('clear-panel-rect', (event) => {
 })
 
 // Allow renderer to pull initial state on mount (attach events may fire before renderer loads)
-ipcMain.handle('get-overlay-state', () => {
+ipcMain.handle('get-overlay-state', (event) => {
+  // The React root has mounted and is installing its event handlers again.
+  if (event.sender === overlayWindow?.webContents) rendererFailed = false
   const tb = windowTracker.targetBounds
   const sf = getScaleFactor()
   return {
@@ -271,6 +280,8 @@ function setInteractive(interactive: boolean, releaseFocus = true): void {
 let exitTimer: ReturnType<typeof setTimeout> | null = null
 let lastTrackerPointerCheck = 0
 let trackerPointerTimer: ReturnType<typeof setTimeout> | null = null
+/** The last mouse move was on the main overlay's panel. */
+let pointerOnPanel = false
 
 input.on(
   'mousemove',
@@ -305,6 +316,12 @@ input.on(
       point = { ...e, ...trackerPoint }
     }
     const winUnder = windowAtPoint(point.x, point.y)
+    const onPanel = winUnder !== null && winUnder === overlayWindow
+    if (pointerOnPanel && !onPanel && overlayWindow && !overlayWindow.isDestroyed()) {
+      // The window turns click-through now, so the page may get no leave event of its own.
+      overlayWindow.webContents.send(IPC_CHANNELS.OVERLAY.POINTER_LEFT_EVENT)
+    }
+    pointerOnPanel = onPanel
     if (winUnder) {
       if (exitTimer) {
         clearTimeout(exitTimer)
@@ -396,6 +413,35 @@ export interface CreateOverlayOptions {
   onAttachedGameVariant?: (variant: 1 | 2) => void
 }
 
+// A broken renderer cannot paint 'overlay-hide'. Bypass the normal hide
+// override (which can ignore blur) and forget any hit targets it left behind.
+function releaseFailedOverlay(win: BrowserWindow): void {
+  if (win !== overlayWindow) return
+  const wasVisible = overlayVisible
+  rendererFailed = true
+  overlayVisible = false
+  closeWatch.cancel('renderer failed')
+  panelRectsBySender.delete(win.webContents.id)
+  setWindowInputFocused(win.webContents.id, false)
+  interactiveLocked = false
+  mouseOverPanel = false
+  if (exitTimer) clearTimeout(exitTimer)
+  exitTimer = null
+  try {
+    if (wasVisible && win.isFocused()) windowTracker.focusTarget()
+  } catch (error) {
+    lastOverlayError = String(error)
+  }
+  setInteractive(false, false)
+  unmapMainOverlay?.()
+  if (wasVisible) {
+    overlayVisibilityListener?.(false)
+    // One background recovery per open. A crash on startup or during
+    // recovery stays hidden instead of repeatedly reloading.
+    win.webContents.reload()
+  }
+}
+
 export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayOptions): BrowserWindow {
   setPoeVersion(version)
   overlayAttachedVersion = version
@@ -423,6 +469,8 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
     },
   })
   windowTracker.adoptOverlay(overlayWindow)
+  rendererFailed = false
+  onOverlayFailure(overlayWindow, releaseFailedOverlay)
 
   if (process.env.ELECTRON_RENDERER_URL) {
     overlayWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
@@ -471,10 +519,12 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
     exitTimer = null
 
     opacityHidden = true
+    reportOnScreen()
     if (onGameBlur) setImmediate(onGameBlur)
   }
 
   overlayWindow.showInactive = () => {
+    if (rendererFailed) return
     // Only show the overlay if POE actually has focus (alt-tab fix)
     if (traits.compositorFocus ? !windowTracker.inputAllowed() : !windowTracker.targetHasFocus) return
 
@@ -484,6 +534,7 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
 
     overlayWindow?.setSkipTaskbar(true)
     origShowInactive()
+    reportOnScreen()
 
     if (onGameFocus) setImmediate(onGameFocus)
   }
@@ -657,8 +708,18 @@ export function retargetForGame(target: 1 | 2): void {
   }, RETARGET_WATCHDOG_MS)
 }
 
+/** The page can't see an alt-tab: its window only turns transparent, and the open view stays. */
+function reportOnScreen(): void {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return
+  overlayWindow.webContents.send(IPC_CHANNELS.OVERLAY.ON_SCREEN_EVENT, overlayVisible && overlayWindow.isVisible())
+}
+
 export function showOverlay(): void {
   if (!overlayWindow || overlayWindow.isDestroyed()) return
+  if (rendererFailed) {
+    if (!overlayWindow.webContents.isLoadingMainFrame()) overlayWindow.webContents.reload()
+    return
+  }
   // Mutual exclusion: hide the whiteboard before showing the main overlay -
   // UNLESS it's persisting (passthrough mode), where it stays as a click-
   // through annotation layer behind the eval.
@@ -686,6 +747,8 @@ export function showOverlay(): void {
     if (tb?.width) sendGameBounds(tb.width, tb.height)
     overlayWindow.webContents.send('poe-version', getPoeVersion())
     overlayWindow.webContents.send('overlay-show')
+    // showInactive says nothing when it finds the game unfocused.
+    reportOnScreen()
   } catch (err) {
     lastOverlayError = String(err)
     console.error('[overlay] Error in showOverlay:', err)
@@ -721,6 +784,7 @@ export function hideOverlay(): void {
   // Tell renderer to hide its content (don't call overlayWindow.hide() -
   // The window tracker manages window visibility and would re-show it, causing flicker)
   overlayWindow.webContents.send('overlay-hide')
+  reportOnScreen()
   // Compositor-focus sessions unmapped the window above, so it won't paint again.
   if (!traits.compositorFocus) closeWatch.start()
   if (!traits.compositorFocus) windowTracker.focusTarget()
@@ -773,9 +837,13 @@ export function focusGameWindow(): void {
   windowTracker.focusTarget()
 }
 
-/** Check if PoE or the overlay is in a usable state (PoE focused, or overlay visible) */
+/** The user is in the game: it has the focus, or a window of ours over it does. An open overlay alone says
+ *  nothing, because an alt-tab hides it without closing it. */
 export function isGameActive(): boolean {
-  return windowTracker.targetHasFocus || overlayVisible
+  // Always true on Windows. A compositor knows before the tracker does that the game lost the focus.
+  if (!windowTracker.inputAllowed()) return false
+  // Electron can miss that the overlay has the focus there, so the compositor's word is enough.
+  return windowTracker.targetHasFocus || isAnyScalpelBrowserWindowFocused() || traits.compositorFocus
 }
 
 // Tracks which Scalpel windows currently have an editable element

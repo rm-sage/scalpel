@@ -122,6 +122,7 @@ import {
   buildGemTypeField,
   buildRegexStatGroups,
   fetchMoreListings,
+  hasTradeLogin,
   getBulkExchangeId,
   isBulkExchangeItem,
   modEntryText,
@@ -135,6 +136,7 @@ import {
   _resetRateLimitsForTests,
   _resetListingActionsForTests,
   sendListingAction,
+  setOnTradeLoginChange,
   setTradeAuthCookie,
   type FetchEntry,
   type StatFilter,
@@ -342,6 +344,49 @@ describe('parseFetchedListings', () => {
     expect(listing.itemData?.explicitMods).toEqual(['Attacks with this Weapon deal Double Damage'])
   })
 
+  it('attaches each PoE2 rune to the socket it sits in', () => {
+    const rune = {
+      typeLine: 'Perfect Iron Rune',
+      icon: 'icon.png',
+      socketedIcon: 'socketed.png',
+      socket: 1,
+      explicitMods: [{ description: 'Armour: 20% increased [Armour|Armour]' }],
+      bondedMods: ['[ShamanOnlyMods|Bonded]:', '+20 to maximum Life'],
+    }
+    const entry = {
+      id: 'r1',
+      listing: baseListing,
+      item: {
+        sockets: [
+          { group: 0, type: 'rune' },
+          { group: 1, type: 'rune' },
+          { group: 2, type: 'gem' },
+        ],
+        socketedItems: [rune, { typeLine: 'Spear Throw' }, { typeLine: 'Some Gem', socket: 2 }],
+      },
+    } as unknown as FetchEntry
+    const before = structuredClone(entry)
+
+    const [listing] = parseFetchedListings([entry])
+
+    expect(listing.itemData?.sockets).toEqual([
+      { group: 0, type: 'rune' },
+      {
+        group: 1,
+        type: 'rune',
+        rune: {
+          name: 'Perfect Iron Rune',
+          icon: 'icon.png',
+          socketedIcon: 'socketed.png',
+          mods: ['Armour: 20% increased Armour'],
+          bondedMods: ['Bonded:', '+20 to maximum Life'],
+        },
+      },
+      { group: 2, type: 'gem' },
+    ])
+    expect(entry).toEqual(before)
+  })
+
   it('parses PoE2 object-shaped explicit mods without throwing, extracting text + inline tiers', () => {
     const entry: FetchEntry = {
       id: 'a1',
@@ -378,6 +423,7 @@ describe('parseFetchedListings', () => {
     expect(data.explicitMods).toContain('+34 to maximum Life')
     expect(data.explicitMods).toContain('10% increased Armour')
     expect(data.implicitMods).toEqual(['Has 1 Charm Slot'])
+    expect(data.modStatIds?.explicit['10% increased Armour']).toBe('explicit.stat_1062208444')
     // Tier/range data is read from the inline `mods` array, keyed by stripped text.
     expect(data.modTiers?.['+34 to maximum Life']).toEqual({ tier: 'P8', name: 'Sanguine', ranges: '30-39' })
     expect(data.modTiers?.['10% increased Armour']).toEqual({ tier: 'P6', name: "Oyster's", ranges: '8-12' })
@@ -421,6 +467,7 @@ describe('parseFetchedListings', () => {
     const [listing] = parseFetchedListings([entry])
     const data = listing.itemData!
     expect(data.explicitMods).toEqual(['+76 to maximum Life'])
+    expect(data.modStatIds?.explicit['+76 to maximum Life']).toBe('explicit.stat_3299347043')
     expect(data.modTiers?.['+76 to maximum Life']).toEqual({ tier: 'P2', name: 'Hale', ranges: '70-79' })
   })
 
@@ -706,9 +753,18 @@ describe('fetchMoreListings (pagination mapper)', () => {
             typeLine: 'Glaciated Wide Belt',
             baseType: 'Wide Belt',
             frameType: 1,
+            properties: [{ name: '[Quality]', values: [['+20%', 1]] }],
+            runeMods: [
+              { description: '+18% to [Fire] Resistance', domain: 'rune' },
+              { description: '[ShamanOnlyMods|Bonded]: +20 to maximum [Life]', domain: 'rune' },
+            ],
             implicitMods: ['Has 1 [Charm] Slot'],
             explicitMods: [
-              { description: '+34 to maximum [Life|Life]', hash: 'h', mods: [{ name: 'Sanguine', tier: 'P8' }] },
+              {
+                description: '+34 to maximum [Life|Life]',
+                hash: 'stat.explicit.stat_3299347043',
+                mods: [{ name: 'Sanguine', tier: 'P8' }],
+              },
             ],
           },
         },
@@ -718,6 +774,9 @@ describe('fetchMoreListings (pagination mapper)', () => {
     const { listings } = await fetchMoreListings('query-id', ['p1'])
     expect(listings).toHaveLength(1)
     expect(listings[0].itemData?.explicitMods).toEqual(['+34 to maximum Life'])
+    expect(listings[0].itemData?.modStatIds?.explicit['+34 to maximum Life']).toBe('explicit.stat_3299347043')
+    expect(listings[0].itemData?.mapProperties).toEqual([{ name: 'Quality', value: '+20%' }])
+    expect(listings[0].itemData?.runeMods).toEqual(['+18% to Fire Resistance', 'Bonded: +20 to maximum Life'])
     expect(listings[0].itemData?.implicitMods).toEqual(['Has 1 Charm Slot'])
   })
 
@@ -734,7 +793,12 @@ describe('fetchMoreListings (pagination mapper)', () => {
             frameType: 1,
             explicitMods: [
               { description: '+34 to maximum Life', domain: 'explicit' },
-              { description: '+26% to Chaos Resistance', domain: 'fractured', flags: { fractured: true } },
+              {
+                description: '+26% to Chaos Resistance',
+                hash: 'stat.explicit.stat_chaos',
+                domain: 'fractured',
+                flags: { fractured: true },
+              },
             ],
           },
         },
@@ -744,7 +808,32 @@ describe('fetchMoreListings (pagination mapper)', () => {
     const { listings } = await fetchMoreListings('query-id', ['p2'])
     expect(listings).toHaveLength(1)
     expect(listings[0].itemData?.fracturedMods).toEqual(['+26% to Chaos Resistance'])
+    expect(listings[0].itemData?.modStatIds?.fractured['+26% to Chaos Resistance']).toBe('explicit.stat_chaos')
     expect(listings[0].itemData?.explicitMods).toEqual(['+34 to maximum Life', '+26% to Chaos Resistance'])
+  })
+
+  it('keeps sockets and their runes past the first page (#725)', async () => {
+    mockFetchBody = JSON.stringify({
+      result: [
+        {
+          id: 'p3',
+          listing: { account: { name: 'A' }, price: { amount: 1, currency: 'exalted' } },
+          item: {
+            typeLine: 'Vile Robe',
+            baseType: 'Vile Robe',
+            frameType: 2,
+            sockets: [
+              { group: 0, type: 'rune' },
+              { group: 1, type: 'rune' },
+            ],
+            socketedItems: [{ typeLine: 'Perfect Iron Rune', socket: 1 }],
+          },
+        },
+      ],
+    })
+
+    const { listings } = await fetchMoreListings('query-id', ['p3'])
+    expect(listings[0].itemData?.sockets?.map((s) => s.rune?.name)).toEqual([undefined, 'Perfect Iron Rune'])
   })
 })
 
@@ -2558,6 +2647,31 @@ describe('searchTrade pseudo emission', () => {
     expect(result.loginRequiredPseudoIds).toBeUndefined()
   })
 
+  it('reports the rows it sent on the no-results path', async () => {
+    setPoeVersion(2)
+    const result = await searchTrade('Fate of the Vaal', bodyArmourItem, [lifePseudo, addsElePseudo], {
+      tradeStatus: 'any',
+      loggedIn: false,
+    })
+    expect(result.listings).toEqual([])
+    expect(result.sentFilterIndexes).toEqual([0])
+  })
+
+  it('reports the rows it sent on the results path', async () => {
+    setPoeVersion(2)
+    mockSearchBody = JSON.stringify({ id: 'q1', total: 1, result: ['listing-a'] })
+    try {
+      const result = await searchTrade('Fate of the Vaal', bodyArmourItem, [lifePseudo, addsElePseudo], {
+        tradeStatus: 'any',
+        loggedIn: true,
+      })
+      expect(result.queryId).toBe('q1')
+      expect(result.sentFilterIndexes).toEqual([0, 1])
+    } finally {
+      mockSearchBody = null
+    }
+  })
+
   it('searchNeedsLogin: true only for an enabled weighted pseudo on PoE2', () => {
     setPoeVersion(2)
     expect(searchNeedsLogin([addsElePseudo])).toBe(true)
@@ -3808,6 +3922,39 @@ describe('searchTrade mercenary warrant handling', () => {
     )
   })
 
+  it('reports the build, the scoped skill head and its support as sent when logged in', async () => {
+    const { result } = await warrantSearch(
+      [
+        buildChip,
+        skillChip(BLADEFALL, 'Bladefall', false),
+        supportChip(BRUTALITY, 'Brutality', BLADEFALL),
+        skillChip(TRARTHUS, 'Trarthus', false),
+      ],
+      { loggedIn: true },
+    )
+
+    // The unticked Bladefall row still heads the group its support needs; Trarthus is left out.
+    expect(result.sentFilterIndexes).toEqual([0, 1, 2])
+  })
+
+  it('reports an unscoped support as sent when logged out (it still filters, item-wide)', async () => {
+    const { result } = await warrantSearch(
+      [skillChip(BLADEFALL, 'Bladefall'), supportChip(BRUTALITY, 'Brutality', BLADEFALL)],
+      {
+        loggedIn: false,
+      },
+    )
+
+    expect(result.loginRequiredMercenaryIds).toEqual([BRUTALITY])
+    expect(result.sentFilterIndexes).toEqual([0, 1])
+  })
+
+  it('reports an unknown build as not sent', async () => {
+    const { result } = await warrantSearch([{ ...buildChip, text: 'Chronomancer' }])
+
+    expect(result.sentFilterIndexes).toEqual([])
+  })
+
   it('leaves disabled skill and support rows out of the query', async () => {
     const body = await warrantSearchBody([
       buildChip,
@@ -4009,6 +4156,36 @@ describe('searchTrade plain originator map NOT Elder influence (#556)', () => {
   })
 })
 
+describe('trade login', () => {
+  afterEach(() => {
+    setOnTradeLoginChange(null)
+    setTradeAuthCookie(null)
+  })
+
+  it('reports a change only when logging in or out, after the new value counts', () => {
+    const seen: boolean[] = []
+    setOnTradeLoginChange(() => seen.push(hasTradeLogin()))
+    setTradeAuthCookie(null)
+    setTradeAuthCookie('session-1')
+    setTradeAuthCookie('session-1')
+    setTradeAuthCookie('session-2')
+    setTradeAuthCookie(null)
+    setTradeAuthCookie(null)
+    expect(seen).toEqual([true, false])
+  })
+
+  it('a listener that throws does not break the login', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    setOnTradeLoginChange(() => {
+      throw new Error('window gone')
+    })
+    expect(() => setTradeAuthCookie('session-1')).not.toThrow()
+    expect(hasTradeLogin()).toBe(true)
+    expect(err).toHaveBeenCalledTimes(1)
+    err.mockRestore()
+  })
+})
+
 describe('sendListingAction (Travel to Hideout / Direct Whisper)', () => {
   beforeEach(() => {
     capturedRequests.length = 0
@@ -4079,6 +4256,27 @@ describe('sendListingAction (Travel to Hideout / Direct Whisper)', () => {
     // Forgotten: the next click goes straight to the fallback without another POST.
     expect(await sendListingAction('h5')).toBeNull()
     expect(whisperPosts()).toHaveLength(1)
+  })
+
+  // The same code as a stale token, but the token is fine: the hidden trade page would be refused too.
+  it("passes on that the seller's league needs you online, and keeps the token for the next click", async () => {
+    await fetchListings(listing('h8', { fee: 5, hideout_token: 'token-h8' }))
+    mockWhisperBodies = [
+      '{"error":{"code":2,"message":"Invalid query; You must be online in the same league as the seller in order to secure and purchase the item"}}',
+      '{"success":true}',
+    ]
+    expect(await sendListingAction('h8')).toEqual({
+      status: 'failed',
+      message: 'You must be online in the same league as the seller in order to secure and purchase the item',
+    })
+    _resetRateLimitsForTests()
+    expect(await sendListingAction('h8')).toEqual({ status: 'success' })
+  })
+
+  it('still hands any other invalid query to the fallback', async () => {
+    await fetchListings(listing('h9', { fee: 5, hideout_token: 'token-h9' }))
+    mockWhisperBodies = ['{"error":{"code":2,"message":"Invalid query"}}']
+    expect(await sendListingAction('h9')).toBeNull()
   })
 
   it('drops a continue token when a refetch brings a new action token', async () => {

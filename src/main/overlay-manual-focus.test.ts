@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mock = vi.hoisted(() => ({
@@ -14,6 +15,8 @@ const mock = vi.hoisted(() => ({
   dismiss: vi.fn(() => true),
   compositorFocus: true,
   overlayFocused: true,
+  gameFocused: true,
+  scalpelFocused: false,
   breadcrumb: vi.fn(),
 }))
 vi.mock('electron', () => ({
@@ -22,7 +25,13 @@ vi.mock('electron', () => ({
       return sender.id === 2 ? mock.secondary : window
     }
     setIgnoreMouseEvents = mock.ignore
-    webContents = { send: vi.fn(), id: 1 }
+    webContents = Object.assign(new EventEmitter(), {
+      ipc: new EventEmitter(),
+      send: vi.fn(),
+      reload: vi.fn(),
+      isLoadingMainFrame: () => false,
+      id: 1,
+    })
     on = vi.fn()
     loadFile = vi.fn()
     setAlwaysOnTop = vi.fn()
@@ -38,7 +47,9 @@ vi.mock('electron', () => ({
     on: (name: string, cb: any) => {
       mock.ipc[name] = cb
     },
-    handle: vi.fn(),
+    handle: (name: string, cb: (event: unknown) => void) => {
+      mock.ipc[name] = cb
+    },
   },
   screen: { getDisplayNearestPoint: () => ({ scaleFactor: 1 }), getPrimaryDisplay: () => ({ scaleFactor: 1 }) },
   webContents: {},
@@ -58,7 +69,9 @@ vi.mock('@scalpel/platform', () => {
     },
     cursor: { trackerPoint: () => (mock.compositorFocus ? mock.pointer : null) },
     windowTracker: {
-      targetHasFocus: true,
+      get targetHasFocus() {
+        return mock.gameFocused
+      },
       targetBounds,
       events: { on: vi.fn() },
       activateOverlay: mock.activate,
@@ -90,13 +103,99 @@ vi.mock('./windowing', () => ({
   hideOverlaysOnGameClick: mock.dismiss,
   closeAllOverlaysOnPoeExit: vi.fn(),
   isAnyScalpelWindowFocused: () => false,
+  isAnyScalpelBrowserWindowFocused: () => mock.scalpelFocused,
   isInsideAnySecondaryOverlay: () => false,
 }))
 vi.mock('./whiteboard', () => ({ getWhiteboardOverlay: () => null }))
 
-import { createOverlayWindow, hideOverlay, showOverlay, setCloseOnClickOutside } from './overlay'
+import {
+  createOverlayWindow,
+  hideOverlay,
+  isGameActive,
+  showOverlay,
+  setCloseOnClickOutside,
+  setOverlayVisibilityListener,
+} from './overlay'
 import { desktop } from './desktop'
 let window: ReturnType<typeof createOverlayWindow>
+
+describe('failed game overlay', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.clearAllMocks()
+    mock.allowed = true
+    mock.overlayFocused = true
+  })
+  afterEach(() => {
+    setOverlayVisibilityListener(null)
+    hideOverlay()
+    vi.clearAllTimers()
+    vi.clearAllMocks()
+    vi.useRealTimers()
+    mock.compositorFocus = true
+  })
+
+  it.each([
+    true,
+    false,
+  ])('unmaps immediately, drops stale input and recovers while hidden (compositor focus %s)', (compositor) => {
+    mock.compositorFocus = compositor
+    window = createOverlayWindow(2)
+    const visibility = vi.fn()
+    setOverlayVisibilityListener(visibility)
+    showOverlay()
+    const sender = window.webContents
+    mock.ipc['report-panel-rect']({ sender }, { left: 100, top: 100, width: 200, height: 200 })
+    mock.ipc['lock-interactive']()
+    sender.ipc.emit('diagnostics:renderer-error', {}, { source: 'overlay', kind: 'react-boundary' })
+    expect(mock.unmap).toHaveBeenCalledOnce()
+    expect(mock.ignore).toHaveBeenLastCalledWith(true)
+    expect(mock.focus).toHaveBeenCalledOnce()
+    expect(visibility).toHaveBeenLastCalledWith(false)
+    expect(sender.send).not.toHaveBeenCalledWith('overlay-hide')
+    expect(sender.reload).toHaveBeenCalledOnce()
+
+    // Game focus events and another overlay's mount cannot revive a failed window.
+    mock.ipc['get-overlay-state']({ sender: { id: 2 } })
+    window.showInactive()
+    expect(window.isVisible()).toBe(false)
+    mock.ipc['get-overlay-state']({ sender })
+    showOverlay()
+    expect(window.isVisible()).toBe(true)
+    expect(visibility).toHaveBeenLastCalledWith(true)
+    if (!compositor) {
+      mock.mouse.mousemove({ x: 150, y: 150 })
+      expect(mock.ignore).toHaveBeenLastCalledWith(true)
+    }
+  })
+
+  it('handles native renderer loss without stealing focus or looping on another crash during reload', () => {
+    window = createOverlayWindow(2)
+    showOverlay()
+    mock.overlayFocused = false
+    const sender = window.webContents
+    sender.emit('render-process-gone', {}, { reason: 'crashed' })
+    sender.emit('render-process-gone', {}, { reason: 'oom' })
+    expect(mock.focus).not.toHaveBeenCalled()
+    expect(window.isVisible()).toBe(false)
+    expect(sender.reload).toHaveBeenCalledOnce()
+    showOverlay()
+    expect(sender.reload).toHaveBeenCalledTimes(2)
+    expect(window.isVisible()).toBe(false)
+    mock.overlayFocused = true
+  })
+
+  it('ignores a nonfatal error, an embedded plugin boundary and a clean renderer exit', () => {
+    window = createOverlayWindow(2)
+    showOverlay()
+    const sender = window.webContents
+    sender.ipc.emit('diagnostics:renderer-error', {}, { source: 'overlay', kind: 'action' })
+    sender.ipc.emit('diagnostics:renderer-error', {}, { source: 'plugin', kind: 'react-boundary' })
+    sender.emit('render-process-gone', {}, { reason: 'clean-exit' })
+    expect(mock.unmap).not.toHaveBeenCalled()
+    expect(sender.reload).not.toHaveBeenCalled()
+  })
+})
 
 describe('Hyprland manual dialog focus', () => {
   beforeEach(() => {
@@ -333,5 +432,125 @@ describe('stalled close logging', () => {
     await vi.advanceTimersByTimeAsync(5000)
     vi.unstubAllGlobals()
     expect(mock.breadcrumb).not.toHaveBeenCalled()
+  })
+})
+
+describe('telling the page if it is on screen', () => {
+  const reports = (): unknown[] =>
+    vi
+      .mocked(window.webContents.send)
+      .mock.calls.flatMap(([channel, v]) => (channel === 'overlay-on-screen' ? [v] : []))
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mock.compositorFocus = false
+    window = createOverlayWindow(2)
+  })
+  afterEach(() => {
+    hideOverlay()
+    vi.clearAllTimers()
+    vi.useRealTimers()
+    mock.compositorFocus = true
+  })
+  it('follows opening and closing', () => {
+    showOverlay()
+    expect(reports().at(-1)).toBe(true)
+    hideOverlay()
+    expect(reports().at(-1)).toBe(false)
+  })
+  it('follows an alt-tab, which hides the open overlay without closing it', async () => {
+    showOverlay()
+    await vi.advanceTimersByTimeAsync(200)
+    window.hide()
+    expect(reports().at(-1)).toBe(false)
+    window.showInactive()
+    expect(reports().at(-1)).toBe(true)
+  })
+  it('stays off when the game gets the focus back with the overlay closed', () => {
+    showOverlay()
+    hideOverlay()
+    window.showInactive()
+    expect(reports().at(-1)).toBe(false)
+  })
+})
+
+describe('is the game in front', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mock.compositorFocus = false
+    mock.allowed = true
+    window = createOverlayWindow(2)
+    showOverlay()
+  })
+  afterEach(() => {
+    mock.gameFocused = true
+    mock.scalpelFocused = false
+    hideOverlay()
+    vi.clearAllTimers()
+    vi.useRealTimers()
+    mock.compositorFocus = true
+  })
+  it('yes with the focus on the game, or on a window of ours over it', () => {
+    expect(isGameActive()).toBe(true)
+    mock.gameFocused = false
+    mock.scalpelFocused = true
+    expect(isGameActive()).toBe(true)
+  })
+  it('no after an alt-tab, also with the overlay open', async () => {
+    await vi.advanceTimersByTimeAsync(200)
+    mock.gameFocused = false
+    window.hide()
+    expect(isGameActive()).toBe(false)
+  })
+  it("follows the compositor where Electron can't tell that the overlay has the focus", () => {
+    mock.compositorFocus = true
+    mock.gameFocused = false
+    expect(isGameActive()).toBe(true)
+    mock.allowed = false
+    expect(isGameActive()).toBe(false)
+    mock.allowed = true
+  })
+  it('no when the compositor says another program is in front, even if the tracker still says the game', () => {
+    mock.compositorFocus = true
+    mock.allowed = false
+    expect(isGameActive()).toBe(false)
+    mock.allowed = true
+  })
+})
+
+describe('telling the page that the pointer left the panel', () => {
+  const told = () => vi.mocked(window.webContents.send).mock.calls.filter(([c]) => c === 'overlay-pointer-left').length
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mock.compositorFocus = false
+    mock.secondary = null
+    setCloseOnClickOutside(false)
+    window = createOverlayWindow(2)
+    showOverlay()
+    mock.ipc['report-panel-rect']({ sender: { id: 1 } }, { left: 100, top: 100, width: 200, height: 200 })
+  })
+  afterEach(() => {
+    mock.ipc['clear-panel-rect']({ sender: { id: 1 } })
+    hideOverlay()
+    vi.clearAllTimers()
+    vi.useRealTimers()
+    mock.compositorFocus = true
+  })
+  it('once, when it moves out', () => {
+    mock.mouse.mousemove({ x: 150, y: 150 })
+    mock.mouse.mousemove({ x: 160, y: 150 })
+    expect(told()).toBe(0)
+    mock.mouse.mousemove({ x: 900, y: 700 })
+    mock.mouse.mousemove({ x: 910, y: 700 })
+    expect(told()).toBe(1)
+  })
+  it('also after the game took the input back while the pointer rested on the panel', () => {
+    mock.mouse.mousemove({ x: 150, y: 150 })
+    mock.ipc['lock-interactive']()
+    mock.ipc['unlock-interactive']()
+    mock.mouse.mousedown({ x: 900, y: 700 })
+    mock.mouse.mousemove({ x: 900, y: 700 })
+    expect(told()).toBe(1)
   })
 })

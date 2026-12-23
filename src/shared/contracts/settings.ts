@@ -1,6 +1,6 @@
 import type { MacroScope } from '../macro-scope'
 import type { ThemePalette } from '../theme/palette'
-import type { AppLocale, TradePriceOption, AdaptiveMode, AffixesPrechecked, TimelessSearch } from './core'
+import type { AppLocale, TradePriceOption, AdaptiveMode, AffixesPrechecked, ModHighlight, TimelessSearch } from './core'
 import type { CheatSheetsSettings, OverlayAnchor } from './overlay'
 import type { RegexPreset } from './regex'
 import type { PoeProfile } from './profiles'
@@ -59,12 +59,31 @@ export interface AppSettings {
   priceCheckDefaultPercent: number
   tradeAffixesPrechecked: AffixesPrechecked
   tradePoe2CraftingReadyDefault?: boolean
+  /** Show Bonded rune bonuses (Shaman only) in expanded PoE2 trade listings. Default off. */
+  tradeShowBondedMods?: boolean
+  /** Show the -10% / Exact / +10% group under the stat list. Off, Exact is a chip-row chip. */
+  tradeShowNudger?: boolean
+  /** Label each section (Defences, Pseudos, ...) of the price-check stat list. Default on. */
+  tradeShowSearchLabels?: boolean
+  /** Which mods expanded trade listings highlight. Default 'none'. */
+  tradeModHighlight?: ModHighlight
   /** PoE1: which Timeless Jewel chip a price check opens on. Default 'seed'. */
   tradeTimelessSearch?: TimelessSearch
   tradeKeepUncheckedVisible?: boolean
   /** Accessibility: render unchecked price-check rows at full opacity. */
   tradeNoFadeUnchecked?: boolean
   tradeNeverAutoSearch?: boolean
+  /** Talk to the Scalpel Trade browser extension over a loopback link. */
+  tradeLinkEnabled: boolean
+  /** The Firefox installs the user allowed: `moz-extension://` origins, one random id per install. */
+  tradeLinkFirefoxOrigins: string[]
+  /** Take the new live-search results the extension reports. */
+  liveNotifyEnabled: boolean
+  liveNotifySound: boolean
+  /** 0 to 100. Read it through clampLiveVolume. */
+  liveNotifyVolume: number
+  /** Where the user put the live notification cards. Absent = the default place. */
+  liveNotifyAnchor?: OverlayAnchor
   chatCommands: Array<{ hotkey: string; command: string; autoSubmit?: boolean; scope?: MacroScope }>
   appMacros: Array<{ action: string; hotkey: string; tag?: string; presetId?: string; scope?: MacroScope }>
   stashScrollEnabled: boolean

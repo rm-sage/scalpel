@@ -1,6 +1,9 @@
+// Select and lock the profile before importing modules that read it at load time.
+import { IS_E2E } from './app/instance'
 import { app, crashReporter, ipcMain, screen, shell } from 'electron'
 import { externalLinkUrl } from '@shared/external-link'
 import { regexRemotePadId } from '@shared/regex-remote-generators'
+import { LIVE_VOLUME_DEFAULT } from '@shared/trade-link/live-volume'
 import { installEarlyDiagnostics, recordMainBreadcrumb, recordMainDiagnostic } from './diagnostics'
 import { installProcessHealthLogging } from './process-health'
 
@@ -10,21 +13,6 @@ import { installProcessHealthLogging } from './process-health'
 // Note: this only covers exceptions Node routes to uncaughtException. A throw
 // inside a uiohook/overlay-window event listener is dispatched from native code
 // and does NOT reach here -- those listeners are wrapped with guardNativeListener.
-// The e2e harness boots a gutted app (no overlay, hotkeys, tray, or network).
-// Gate on !app.isPackaged so a shipped release ignores SCALPEL_E2E entirely and
-// only the unpacked dev/CI binary the harness launches honors it.
-const IS_E2E = process.env.SCALPEL_E2E === '1' && !app.isPackaged
-if (IS_E2E && process.env.SCALPEL_E2E_USER_DATA) {
-  app.setPath('userData', process.env.SCALPEL_E2E_USER_DATA)
-}
-
-// Dev/QA: run against a throwaway userData dir so first-run onboarding can be
-// exercised without touching the real install. Honored only in unpacked builds,
-// and never when the E2E harness already redirected userData above.
-if (!IS_E2E && !app.isPackaged && process.env.SCALPEL_USER_DATA_DIR) {
-  app.setPath('userData', process.env.SCALPEL_USER_DATA_DIR)
-}
-
 installEarlyDiagnostics()
 installProcessHealthLogging(app, recordMainBreadcrumb)
 
@@ -74,6 +62,7 @@ import {
   setEvaluationStore,
 } from './evaluation'
 import { getStreamRuntime } from './handlers/stream'
+import { stopTradeLink } from './handlers/trade-link'
 import { initLearning } from './learning'
 import { initMainLocale } from './locale'
 import { getLocale } from '@shared/paraglide/runtime.js'
@@ -93,6 +82,7 @@ import {
 import { registerWhiteboardOverlay, toggleWhiteboard } from './whiteboard'
 import { togglePluginOverlay } from './plugin-overlay'
 import { registerPinnedZoneOverlay, applyPinnedZoneEnabled } from './pinned-zone'
+import { registerLiveNotifyOverlay } from './live-notify'
 import { getOverlayAnchor, setMainOverlayGetter, setOnLeaveScalpel, subscribeToPoeMoves } from './windowing'
 import { initAppMacrosRefresh, withPluginHotkeys } from './app-macros'
 import { runRadialPluginIconMigration, runRadialScaleMigration } from './radial-scale-migration'
@@ -180,12 +170,18 @@ const store = new Store<AppSettings>({
     adaptiveDefaultsMode: 'eager',
     tradeAffixesPrechecked: 'default',
     tradePoe2CraftingReadyDefault: true,
+    tradeShowSearchLabels: true,
     chatCommands: [],
     appMacros: [],
     stashScrollEnabled: false,
     stashScrollModifier: 'Ctrl',
     wheelClickEnabled: false,
     wheelClickToggleKey: 'CapsLock',
+    tradeLinkEnabled: true,
+    tradeLinkFirefoxOrigins: [],
+    liveNotifyEnabled: true,
+    liveNotifySound: true,
+    liveNotifyVolume: LIVE_VOLUME_DEFAULT,
     poeVersion: 1,
     regexPresetsPoe1: [],
     regexPresetsPoe2: [],
@@ -214,6 +210,10 @@ if (store.get('stashScrollEnabled') === undefined) store.set('stashScrollEnabled
 if (store.get('stashScrollModifier') === undefined) store.set('stashScrollModifier', 'Ctrl')
 if (store.get('wheelClickEnabled') === undefined) store.set('wheelClickEnabled', false)
 if (store.get('wheelClickToggleKey') === undefined) store.set('wheelClickToggleKey', 'CapsLock')
+if (store.get('tradeLinkEnabled') === undefined) store.set('tradeLinkEnabled', true)
+if (store.get('liveNotifyEnabled') === undefined) store.set('liveNotifyEnabled', true)
+if (store.get('liveNotifySound') === undefined) store.set('liveNotifySound', true)
+if (store.get('liveNotifyVolume') === undefined) store.set('liveNotifyVolume', LIVE_VOLUME_DEFAULT)
 if (store.get('openSide') === undefined) store.set('openSide', 'both')
 // Before April 2026 the "Both" option was stored as 'any'. 'any' is now its own
 // option (#691: include offline sellers), so map the legacy value once, behind a
@@ -338,12 +338,7 @@ registerScalpelPluginSchemePrivileges()
 
 // ---- App lifecycle ---------------------------------------------------------
 
-const gotLock = IS_E2E || app.requestSingleInstanceLock()
-if (!gotLock) {
-  app.quit()
-} else {
-  app.on('second-instance', () => showAppWindow())
-}
+app.on('second-instance', showAppWindow)
 
 const installDir = IS_E2E ? process.cwd() : applyPendingUpdate()
 
@@ -389,6 +384,7 @@ app.whenReady().then(() => {
     openDust: 'dust',
     openDivCards: 'divcards',
     openRegex: 'regex',
+    openLiveHits: 'livehits',
   }
 
   // Beasts presets re-derive against cached poe.ninja prices so a hotkey bound
@@ -672,6 +668,10 @@ app.whenReady().then(() => {
     onAnchorChanged: (anchor) => patchCheatSheets({ pinnedAnchor: anchor }),
   })
   applyPinnedZoneEnabled(getProfileBackedSetting(store, 'cheatSheets')?.pinned === true)
+  registerLiveNotifyOverlay({
+    storedAnchor: () => store.get('liveNotifyAnchor'),
+    onAnchorChanged: (anchor) => (anchor ? store.set('liveNotifyAnchor', anchor) : store.delete('liveNotifyAnchor')),
+  })
   subscribeToPoeMoves()
   setStashScrollEnabled(store.get('stashScrollEnabled') ?? false)
   setStashScrollModifier(store.get('stashScrollModifier') ?? 'Ctrl')
@@ -729,6 +729,7 @@ app.on('will-quit', () => {
   recordMainBreadcrumb('will-quit')
   stopHotkeyListener()
   stopOnlineSync()
+  void stopTradeLink()
   recordMainBreadcrumb('will-quit complete')
   // Let Electron finish shutting down its child processes before the AppImage
   // runtime unmounts their executables. app.exit() interrupts that teardown.
