@@ -76,12 +76,8 @@ export const POE_NINJA_EXCHANGE_DETAILS: Record<1 | 2, string> = {
   2: 'https://poe.ninja/poe2/api/economy/exchange/current/details',
 }
 
-/** Scalpel's GitHub repo home. Base for the issue URL and the Support
- *  Development link in Settings. Kept on UPSTREAM so bug reports and the
- *  support link land on the original project, not this personal fork.
- *  NOT the base for the release URLs -- those hang off FORK_RELEASES_REPO
- *  below; re-deriving them from here would repoint the auto-update feed at
- *  upstream, which fork-invariants.test.ts fails on. */
+/** Scalpel's GitHub repo home. Base for the release/issue URLs below and the
+ *  Support Development link in Settings. */
 export const GITHUB_REPO_URL = 'https://github.com/scalpelpoe/scalpel'
 
 // --- Fork update feed -------------------------------------------------------
@@ -90,6 +86,10 @@ export const GITHUB_REPO_URL = 'https://github.com/scalpelpoe/scalpel'
 // its manual-download fallback are repointed to the fork. Every other endpoint —
 // the issue/support links above and all live game-data/CDN URLs below — stays on
 // upstream so the fork keeps consuming upstream data unchanged.
+//
+// GITHUB_REPO_URL's comment above is upstream's wording, kept verbatim so upstream
+// edits around it merge cleanly. On this fork it is NOT the base for the release
+// URLs: deriving them from it would point the auto-updater back at upstream.
 
 /** GitHub repo (owner/name) that hosts this fork's release builds. */
 export const FORK_RELEASES_REPO = 'rm-sage/scalpel'

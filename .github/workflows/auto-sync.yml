@@ -164,7 +164,10 @@ jobs:
           npm run lint
           npm run format:check
           npm run test
-          npm run test:item-data && npm run verify:item-data
+          # Separate lines on purpose: under `set -e`, a failure on the left of `&&` in the
+          # middle of a script is ignored, so the step would carry on and publish.
+          npm run test:item-data
+          npm run verify:item-data
           npm run build
 
       - name: Publish (push main + release tag)
