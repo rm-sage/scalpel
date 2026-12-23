@@ -116,7 +116,11 @@ jobs:
           files: |
             dist/Scalpel.AppImage
   release-mac:
-    if: ${{ github.event_name == 'push' }}
+    # Fork: upstream only. GitHub's macOS arm64 runners are short on capacity: this job
+    # never got one, was cancelled after 15 minutes, and marked a good Windows/Linux
+    # release as failed (v1.1.0-rmsage.1). The CI counterpart, ci-mac.yml, is switched
+    # off in the fork's Actions settings instead; see FORK-SETUP.md.
+    if: ${{ github.repository == 'scalpelpoe/scalpel' && github.event_name == 'push' }}
     needs: release-win
     # Apple Silicon runner. Pinned like the others: `macos-latest` moves between
     # major versions.

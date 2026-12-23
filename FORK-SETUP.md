@@ -94,9 +94,15 @@ git tag vX.Y.Z-rmsage.N && git push origin vX.Y.Z-rmsage.N   # triggers release.
   (Actions tab → "I understand my workflows, go ahead and enable them"). Scheduled
   workflows also auto-disable after 60 days of repo inactivity; auto-sync's `keep-alive` job
   re-enables itself on every run to prevent that. If it does get disabled, re-enable it
-  explicitly (`gh workflow enable auto-sync.yml`) and confirm a `schedule` run appears the
+  explicitly (`gh workflow enable auto-sync.yml -R rm-sage/scalpel`) and confirm a `schedule` run appears the
   next day. The state reading `active` is not proof: after the 2026-12-11 push it said
   `active`, yet no scheduled run fired for the next ten days.
+- **Keep `CI (Mac)` disabled** (`gh workflow disable ci-mac.yml -R rm-sage/scalpel`).
+  GitHub's macOS arm64 runners are short on capacity, so the job can time out in the
+  queue and mark `main` as failed. It is a
+  setting rather than an edit so `ci-mac.yml` stays identical to upstream and can't
+  conflict. `release-mac` in `release.yml` is guarded to the upstream repo, so fork
+  releases carry no Mac build.
 - **Add a `RELEASE_PAT` secret.** A fine-grained PAT with `contents: write` on this
   repo. The sync pushes the release tag with it because a tag pushed by the default
   `GITHUB_TOKEN` does **not** trigger `release.yml`.
