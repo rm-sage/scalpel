@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { AddOne, Forbid, CheckOne, Search, CloseSmall, Buy, Left } from '@icon-park/react'
 import {
+  AFFIX_BADGES,
   TAB_COLORS,
   formatModText,
   RegexCheckbox,
@@ -13,6 +14,11 @@ import {
 } from './mapmods-helpers'
 import { FilterChip } from '../../components/primitives/FilterChip'
 import { ModList } from './ModList'
+import { MapModToolbar, useMapModView } from './MapModToolbar'
+import { allMapMods, arrangeMapMods } from './map-mod-groups'
+import { WaystoneRiskBadge, WaystoneRiskGroup } from './WaystoneRiskBadge'
+import { formatRewards } from './map-reward-plan'
+import type { MapAffix } from '@shared/data/regex/map-mods'
 import { ScrubInput } from '../../components/primitives/ScrubInput'
 import { InfoChip } from '../../shared/InfoChip'
 import { WAYSTONE_MODS, getWaystoneMods } from '@shared/data/regex/waystone-mods'
@@ -41,6 +47,30 @@ type TradePanel = 'picker' | 'results' | null
 
 const ENGLISH_TEXT_BY_ID = new Map(WAYSTONE_MODS.map((m) => [m.id, formatModText(m.text)]))
 
+// Unchecked modifiers keep their last roll in the editor. Only active rolls
+// contribute to the filter, and the order modifiers were checked doesn't matter.
+function matchesSelection(
+  selected: Set<number>,
+  values: Record<number, number>,
+  saved: number[],
+  savedValues: Record<number, number> = {},
+): boolean {
+  return (
+    selected.size === saved.length &&
+    saved.every((id) => selected.has(id) && (values[id] ?? 0) === (savedValues[id] ?? 0))
+  )
+}
+
+// Older presets can omit qualifiers. Use the same defaults for loading and matching.
+function savedQualifiers(q: RegexPreset['qualifiers'] = {}): RegexPreset['qualifiers'] {
+  return {
+    ...q,
+    tierMin: q.tierMin > 0 ? q.tierMin : 1,
+    tierMax: q.tierMax > 0 ? q.tierMax : 16,
+    revivesMax: q.revivesMax ?? 6,
+  }
+}
+
 export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(function WaystonesGenerator(
   {
     onRegexChange,
@@ -57,8 +87,7 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
 ) {
   const key = useRegexKey()
   const activeMods = useMemo(() => getWaystoneMods(regexLang), [regexLang])
-  const prefixMods = useMemo(() => activeMods.filter((m) => m.affix === 'PREFIX'), [activeMods])
-  const suffixMods = useMemo(() => activeMods.filter((m) => m.affix === 'SUFFIX'), [activeMods])
+  const view = useMapModView('waystones')
   const rangeHints = useMemo(() => buildRangeHints(activeMods), [activeMods])
   const waystoneRangeHint = (id: string | number): string | undefined => rangeHints.get(Number(id))
 
@@ -224,6 +253,27 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
     setTradePanel('results')
   }
 
+  const presetQualifiers = {
+    tierMin,
+    tierMax,
+    corrupted: corrupted ? 1 : 0,
+    uncorrupted: uncorrupted ? 1 : 0,
+    rarityNormal: rarityNormal ? 1 : 0,
+    rarityMagic: rarityMagic ? 1 : 0,
+    rarityRare: rarityRare ? 1 : 0,
+    revivesMin,
+    revivesMax,
+    delirious: delirious ? 1 : 0,
+    anyPack: anyPack ? 1 : 0,
+    packSize,
+    monsterEffectiveness,
+    monsterRarity,
+    itemRarity,
+    dropChance,
+    round10: round10 ? 1 : 0,
+    over100: over100 ? 1 : 0,
+  }
+
   // Imperative handle for save/load.
   useImperativeHandle(
     ref,
@@ -239,43 +289,22 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
         wantMode,
         wantValues,
         avoidValues,
-        // Stash waystone scalar/boolean qualifiers in `qualifiers`; wantValues/avoidValues
-        // are real RegexPreset fields because they're mod-id-keyed maps, not flat scalars.
-        qualifiers: {
-          tierMin,
-          tierMax,
-          corrupted: corrupted ? 1 : 0,
-          uncorrupted: uncorrupted ? 1 : 0,
-          rarityNormal: rarityNormal ? 1 : 0,
-          rarityMagic: rarityMagic ? 1 : 0,
-          rarityRare: rarityRare ? 1 : 0,
-          revivesMin,
-          revivesMax,
-          delirious: delirious ? 1 : 0,
-          anyPack: anyPack ? 1 : 0,
-          packSize,
-          monsterEffectiveness,
-          monsterRarity,
-          itemRarity,
-          dropChance,
-          round10: round10 ? 1 : 0,
-          over100: over100 ? 1 : 0,
-        } as Record<string, number>,
+        qualifiers: presetQualifiers,
       }),
       applyPreset: (preset: RegexPreset) => {
         setAvoid(new Set(preset.avoid))
         setWant(new Set(preset.want))
         setWantMode(preset.wantMode)
-        const q = preset.qualifiers ?? {}
-        setTierMin(q.tierMin && q.tierMin > 0 ? q.tierMin : 1)
-        setTierMax(q.tierMax && q.tierMax > 0 ? q.tierMax : 16)
+        const q = savedQualifiers(preset.qualifiers)
+        setTierMin(q.tierMin)
+        setTierMax(q.tierMax)
         setCorrupted(!!q.corrupted)
         setUncorrupted(!!q.uncorrupted)
         setRarityNormal(!!q.rarityNormal)
         setRarityMagic(!!q.rarityMagic)
         setRarityRare(!!q.rarityRare)
         setRevivesMin(q.revivesMin == null ? 0 : q.revivesMin)
-        setRevivesMax(q.revivesMax == null ? 6 : q.revivesMax)
+        setRevivesMax(q.revivesMax)
         setDelirious(!!q.delirious)
         setAnyPack(!!q.anyPack)
         setPackSize(q.packSize ?? 0)
@@ -288,21 +317,13 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
         setWantValues(preset.wantValues ?? {})
         setAvoidValues(preset.avoidValues ?? {})
       },
-      // Match by sorted auto-tag set (ignoring user-added custom tags), so a "save"
-      // becomes an "update" when the current state already corresponds to a saved
-      // preset. Same shape as MapsGenerator's matchesPreset.
+      // Display tags can collide and don't encode which side a modifier is on.
       matchesPreset: (preset: RegexPreset) => {
-        if ((preset.generator ?? 'maps') !== 'waystones') return false
-        const fresh = generateWaystonePresetTags(tagState)
-          .map((t) => t.text)
-          .sort()
-          .join('|')
-        const saved = (preset.tags ?? [])
-          .filter((t) => !!t.source && t.source !== 'custom')
-          .map((t) => t.text)
-          .sort()
-          .join('|')
-        return fresh === saved
+        if (preset.generator !== 'waystones' || preset.wantMode !== wantMode) return false
+        if (!matchesSelection(avoid, avoidValues, preset.avoid, preset.avoidValues)) return false
+        if (!matchesSelection(want, wantValues, preset.want, preset.wantValues)) return false
+        const saved = savedQualifiers(preset.qualifiers)
+        return Object.entries(presetQualifiers).every(([key, value]) => value === (saved[key] ?? 0))
       },
     }),
     // tagState collapses everything getPresetPayload + matchesPreset read EXCEPT
@@ -311,44 +332,52 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
     [tagState, wantMode, round10, over100],
   )
 
-  // Mod row helpers
-  // ModList runs `formatModText` on every row's text, so we pass `mod.text` through
-  // verbatim and let the canonical formatter handle both the number-collapse and
-  // the `|` -> ` - ` separator. The search filter uses the same formatter so
-  // typed substrings match the rendered text.
-  //
-  // A mod already selected in the opposite column is hidden here: a token can't be
-  // both wanted (positive match) and avoided (negated) at once, so once it's picked
-  // on one side it drops out of the other side's list. `tab === 'qualifiers'` falls
-  // through to hiding `want`, but that branch never renders a ModList so it's moot.
+  // Only the list is reordered. The regex, trade request and saved IDs keep their original order.
   const oppositeSet = tab === 'avoid' ? want : avoid
-  const visible = (m: (typeof activeMods)[number]): boolean =>
-    !oppositeSet.has(m.id) &&
-    matchesLocalizedSearch(search, formatModText(m.text), m.searchText, ENGLISH_TEXT_BY_ID.get(m.id))
-  const filteredPrefixes = prefixMods.filter(visible)
-  const filteredSuffixes = suffixMods.filter(visible)
-
   const tabColor = tab === 'avoid' ? TAB_COLORS.avoid : TAB_COLORS.want
-  const toModItem = (m: (typeof activeMods)[number]) => ({
-    id: m.id,
-    text: m.text,
-    ...(regexLang === 'tr' && m.translated === false && m.searchText
-      ? { detail: m.searchText, detailTitle: 'Türkçe arama / açıklama' }
-      : {}),
-  })
-  const prefixesGroup = {
-    label: m.regex_group_prefixes(),
-    key: 'prefixes',
-    mods: filteredPrefixes.map(toModItem),
-    color: tabColor,
+  const rewardLabels: Record<keyof WaystoneQuantities, string> = {
+    packSize: m.regex_waystone_pack_size(),
+    monsterEffectiveness: m.regex_waystone_monster_eff(),
+    monsterRarity: m.regex_waystone_monster_rarity(),
+    itemRarity: m.regex_maps_qual_rarity(),
+    dropChance: m.regex_waystone_drop_chance(),
   }
-  const suffixesGroup = {
-    label: m.regex_group_suffixes(),
-    key: 'suffixes',
-    mods: filteredSuffixes.map(toModItem),
-    color: tabColor,
-  }
-  const modGroups = [prefixesGroup, suffixesGroup].filter((g) => g.mods.length > 0)
+  const visibleMods = activeMods
+    .filter((mod) => !oppositeSet.has(mod.id))
+    .map((mod) => {
+      const affix: MapAffix = mod.affix === 'PREFIX' ? 'prefix' : 'suffix'
+      const bonuses = formatRewards(mod.rewards, rewardLabels)
+      const subtitle = regexLang === 'tr' && mod.translated === false && mod.searchText
+      return {
+        ...mod,
+        affix,
+        bonuses,
+        indicator: <WaystoneRiskBadge label={formatModText(mod.text)} risk={mod.risk} />,
+        badges: [AFFIX_BADGES[affix]],
+        detail: subtitle ? (
+          <>
+            <span className="block" title="Türkçe arama / açıklama">
+              {subtitle}
+            </span>
+            {bonuses}
+          </>
+        ) : (
+          bonuses
+        ),
+        detailTitle: m.regex_waystone_base_bonuses_title(),
+      }
+    })
+    .filter((mod) =>
+      matchesLocalizedSearch(
+        search,
+        formatModText(mod.text),
+        mod.searchText,
+        ENGLISH_TEXT_BY_ID.get(mod.id),
+        mod.bonuses,
+        mod.rewards.itemRarity ? m.regex_waystone_iir() : undefined,
+      ),
+    )
+  const modGroups = arrangeMapMods(allMapMods(visibleMods), view.grouping, view.sortByReward, tagState.quantities)
 
   const collapsed = tab === 'avoid' ? avoidCollapsed : wantCollapsed
   const setCollapsedForTab = tab === 'avoid' ? setAvoidCollapsed : setWantCollapsed
@@ -406,11 +435,11 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
 
   // "Quantity & yield" rows: label + current value + setter. 0 = no constraint.
   const quantityRows: Array<[string, number, (n: number) => void]> = [
-    [m.regex_waystone_pack_size(), packSize, setPackSize],
-    [m.regex_waystone_monster_eff(), monsterEffectiveness, setMonsterEffectiveness],
-    [m.regex_waystone_monster_rarity(), monsterRarity, setMonsterRarity],
+    [rewardLabels.packSize, packSize, setPackSize],
+    [rewardLabels.monsterEffectiveness, monsterEffectiveness, setMonsterEffectiveness],
+    [rewardLabels.monsterRarity, monsterRarity, setMonsterRarity],
     [m.regex_waystone_iir(), itemRarity, setItemRarity],
-    [m.regex_waystone_drop_chance(), dropChance, setDropChance],
+    [rewardLabels.dropChance, dropChance, setDropChance],
   ]
 
   return (
@@ -531,7 +560,7 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
       {!showTradeResults && (
         <>
           {/* Tab strip */}
-          <div className="flex gap-1 px-2 pt-1 pb-0 bg-bg-card">
+          <div className="flex flex-wrap gap-1 px-2 pt-1 pb-0 bg-bg-card">
             {(['qualifiers', 'avoid', 'want'] as const).map((t) => {
               const isActive = tab === t
               const color = TAB_COLORS[t]
@@ -585,27 +614,8 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
             })}
           </div>
 
-          {tab === 'want' && (
-            <div
-              className="flex items-center gap-[6px] px-3 py-[6px] border-b border-border"
-              style={{ background: 'var(--bg-solid)' }}
-            >
-              <div className="flex-1" />
-              <div className="flex justify-end gap-[6px]">
-                <FilterChip
-                  label={m.regex_match_any()}
-                  active={wantMode === 'any'}
-                  onClick={() => setWantMode('any')}
-                  color={TAB_COLORS.want}
-                />
-                <FilterChip
-                  label={m.regex_match_all()}
-                  active={wantMode === 'all'}
-                  onClick={() => setWantMode('all')}
-                  color={TAB_COLORS.want}
-                />
-              </div>
-            </div>
+          {(tab === 'avoid' || tab === 'want') && (
+            <MapModToolbar {...view} wantMode={tab === 'want' ? wantMode : undefined} setWantMode={setWantMode} />
           )}
 
           {tab === 'qualifiers' && (
@@ -696,18 +706,20 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
           )}
 
           {(tab === 'avoid' || tab === 'want') && (
-            <ModList
-              grouped={modGroups}
-              selected={selected as Set<string | number>}
-              collapsed={collapsed}
-              tabColor={tabColor}
-              selectedTint={tab === 'avoid' ? 'rgba(239,83,80,0.08)' : 'rgba(129,199,132,0.08)'}
-              toggle={toggle}
-              toggleCollapse={toggleCollapse}
-              values={values}
-              rangeHint={waystoneRangeHint}
-              onValueChange={onValueChange}
-            />
+            <WaystoneRiskGroup>
+              <ModList
+                grouped={modGroups}
+                selected={selected as Set<string | number>}
+                collapsed={collapsed}
+                tabColor={tabColor}
+                selectedTint={tab === 'avoid' ? 'rgba(239,83,80,0.08)' : 'rgba(129,199,132,0.08)'}
+                toggle={toggle}
+                toggleCollapse={toggleCollapse}
+                values={values}
+                rangeHint={waystoneRangeHint}
+                onValueChange={onValueChange}
+              />
+            </WaystoneRiskGroup>
           )}
         </>
       )}
@@ -722,10 +734,7 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
 function QualifierSection({ label, children }: { label: string; children: React.ReactNode }): JSX.Element {
   return (
     <div>
-      <div
-        className="flex items-center gap-2 px-3 py-[8px] sticky-group-header sticky top-0 z-[1]"
-        style={{ height: 39, boxSizing: 'border-box' }}
-      >
+      <div className="flex items-center gap-2 px-3 py-[8px] sticky-group-header sticky top-0 z-[1]">
         <span className="text-[11px] uppercase tracking-wider font-bold flex-1 text-text">{label}</span>
       </div>
       {children}

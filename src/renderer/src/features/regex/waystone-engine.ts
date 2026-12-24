@@ -1,4 +1,4 @@
-import type { WaystoneMod } from '@shared/data/regex/waystone-mods'
+import type { WaystoneMod, WaystoneRewardId } from '@shared/data/regex/waystone-mods'
 import type { RegexLanguage } from '@shared/data/regex/regex-language'
 import {
   WAYSTONE_CORRUPTION_TOKENS_TR,
@@ -34,18 +34,7 @@ export interface WaystoneQualifiers {
 /** "Quantity & yield" numeric thresholds (poe2.re's waystone quantifiers). Each is a
  *  minimum % the waystone must roll; 0 / null means "no constraint". They generate a
  *  `"<token>.*<numberRegex>%"` part and (in the trade path) a map_filter min. */
-export interface WaystoneQuantities {
-  /** Monster Pack Size (trade: map_packsize). */
-  packSize: number | null
-  /** Monster Effectiveness (regex only -- no trade filter exists). */
-  monsterEffectiveness: number | null
-  /** Monster Rarity (regex only -- no trade filter exists). */
-  monsterRarity: number | null
-  /** Item Rarity / IIR (trade: map_iir). */
-  itemRarity: number | null
-  /** Waystone Drop Chance (trade: map_bonus). */
-  dropChance: number | null
-}
+export type WaystoneQuantities = Record<WaystoneRewardId, number | null>
 
 /** Short regex token (a unique substring of each waystone property line) paired with the
  *  quantity field that drives it, producing `"<token>.*<numberRegex>%"`. Tokens are
@@ -181,7 +170,10 @@ function buildTierRegex(tier: WaystoneTier, lang: RegexLanguage): string | null 
 
 /** A chosen minimum becomes a bounded [value..modMax] term next to the mod's fragment. */
 function modToken(mod: WaystoneMod, value: number | undefined, round10: boolean, over100: boolean): string {
-  return selectedOptionRegex(mod, value, (min, max) => generateBoundedValueRegex(min, max, round10, over100))
+  // The compact crit token matches the damage bonus on line two. A minimum
+  // applies to Critical Hit Chance / kritik vuruş şansı on line one.
+  const target = value && mod.id === 355009668 ? { ...mod, regex: mod.translated ? 'ş ş' : 'it ch' } : mod
+  return selectedOptionRegex(target, value, (min, max) => generateBoundedValueRegex(min, max, round10, over100))
 }
 
 function buildModifierRegex(

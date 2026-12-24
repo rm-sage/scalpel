@@ -95,27 +95,20 @@ function cleanBaseType(
         if (match) return match
       }
     }
+    // Peel the affix names parsed from the advanced-mod headers
+    // ({ Prefix Modifier "Sanguine" }, { Suffix Modifier "of the Troll" }). These
+    // are exact, and must go before the scan below: a suffix can contain a real
+    // item name ("Expedition Tablet of Verisium"), which the scan would return.
+    let stripped = clean
+    if (affixNames?.prefix) {
+      stripped = stripped.replace(new RegExp(`^${escapeRegex(affixNames.prefix)}\\s+`, 'i'), '')
+    }
+    if (affixNames?.suffix) {
+      stripped = stripped.replace(new RegExp(`\\s+${escapeRegex(affixNames.suffix)}$`, 'i'), '')
+    }
     // Then any base type seen in the loaded filter (covers PoE2 bases the
     // shipped item-classes data doesn't enumerate yet).
-    const knownMatch = findBaseInName(clean, getKnownBaseTypes())
-    if (knownMatch) return knownMatch
-    // Last resort: peel the affix names parsed from the advanced-mod headers
-    // ({ Prefix Modifier "Sanguine" }, { Suffix Modifier "of the Troll" }).
-    // This is exact (the names come from the clipboard, not a regex guess),
-    // so it works for any base even if our static base list is missing it.
-    if (affixNames) {
-      let stripped = clean
-      if (affixNames.prefix) {
-        const re = new RegExp(`^${escapeRegex(affixNames.prefix)}\\s+`, 'i')
-        stripped = stripped.replace(re, '')
-      }
-      if (affixNames.suffix) {
-        const re = new RegExp(`\\s+${escapeRegex(affixNames.suffix)}$`, 'i')
-        stripped = stripped.replace(re, '')
-      }
-      if (stripped !== clean) return stripped
-    }
-    return clean
+    return findBaseInName(stripped, getKnownBaseTypes()) ?? stripped
   }
   return clean
 }
@@ -474,15 +467,13 @@ export function parseItemText(rawText: string): PoeItem | null {
   const ward = extractNum(allLines, 'Runic Ward:') ?? extractNum(allLines, 'Ward:') ?? 0
   const block = extractNum(allLines, 'Chance to Block:') ?? 0
 
-  // Weapon damage. Strip thousands-separator commas first so big rolls like
-  // "425-1,148" aren't truncated at the comma. PoE writes ", " (with a space)
-  // when listing multiple ele ranges, so the global match below still splits
-  // them correctly after the commas are gone.
-  const physDamageLine = allLines.find((l) => l.startsWith('Physical Damage:'))?.replace(/,/g, '')
+  // Weapon damage. Ungroup first so big rolls like "425-1,148" or "677-1 016"
+  // aren't truncated at the separator.
+  const physDamageLine = allLines.find((l) => l.startsWith('Physical Damage:'))
   let physDamageMin: number | undefined
   let physDamageMax: number | undefined
   if (physDamageLine) {
-    const m = physDamageLine.match(/(\d+)-(\d+)/)
+    const m = ungroupNumbers(physDamageLine).match(/(\d+)-(\d+)/)
     if (m) {
       physDamageMin = parseInt(m[1], 10)
       physDamageMax = parseInt(m[2], 10)
@@ -502,15 +493,15 @@ export function parseItemText(rawText: string): PoeItem | null {
       l.startsWith('Lightning Damage:'),
   )
   for (const line of eleDamageLines) {
-    for (const m of line.replace(/,/g, '').matchAll(/(\d+)-(\d+)/g)) {
+    for (const m of ungroupNumbers(line).matchAll(/(\d+)-(\d+)/g)) {
       eleDamageAvg = (eleDamageAvg ?? 0) + (parseInt(m[1], 10) + parseInt(m[2], 10)) / 2
     }
   }
 
-  const chaosDamageLine = allLines.find((l) => l.startsWith('Chaos Damage:'))?.replace(/,/g, '')
+  const chaosDamageLine = allLines.find((l) => l.startsWith('Chaos Damage:'))
   let chaosDamageAvg: number | undefined
   if (chaosDamageLine) {
-    const m = chaosDamageLine.match(/(\d+)-(\d+)/)
+    const m = ungroupNumbers(chaosDamageLine).match(/(\d+)-(\d+)/)
     if (m) chaosDamageAvg = (parseInt(m[1], 10) + parseInt(m[2], 10)) / 2
   }
 
@@ -886,10 +877,18 @@ function parseGroupedInt(text: string): number {
   return parseInt(text.replace(/\D/g, ''), 10)
 }
 
+/** Drop thousands separators (comma, period, any space) from the whole numbers in a line
+ *  that holds more than one value, where `parseGroupedInt` would fuse them. Only a single
+ *  separator followed by exactly three digits counts, so the ", " between elemental ranges
+ *  survives. Not for decimal fields. */
+function ungroupNumbers(text: string): string {
+  return text.replace(/(?<=\d)[,.\s](?=\d{3}(?!\d))/g, '')
+}
+
 function extractNum(lines: string[], prefix: string): number | null {
   const line = lines.find((l) => l.startsWith(prefix))
   if (!line) return null
-  const match = line.replace(prefix, '').match(/\d+/)
+  const match = ungroupNumbers(line.replace(prefix, '')).match(/\d+/)
   return match ? parseInt(match[0], 10) : null
 }
 

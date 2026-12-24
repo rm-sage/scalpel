@@ -1,12 +1,28 @@
 import { waystoneRegex, type WaystoneRegex } from './vendor/waystones/Waystone.Gen'
 import type { RegexLanguage } from './regex-language'
 import { WAYSTONE_MODS_TR } from './tr/waystone-mods-tr'
+import dangerData from './waystone-danger.json'
+import bonusData from './waystone-rewards.json'
 
-/** PoE2 waystone affix type. Used for display grouping in the picker (Prefixes /
- *  Suffixes sections) -- either affix can be placed in the Want or Avoid column.
- *  The Maps generator's "danger" axis doesn't apply here -- waystones don't carry
- *  a per-mod ranking. */
+/** Either affix can be placed in the Want or Avoid column. */
 export type WaystoneAffix = 'PREFIX' | 'SUFFIX'
+
+export type WaystoneRewardId = 'packSize' | 'monsterEffectiveness' | 'monsterRarity' | 'itemRarity' | 'dropChance'
+export type WaystoneRewards = Partial<Record<WaystoneRewardId, number>>
+const bonuses: Readonly<Record<number, { type: string; rewards: WaystoneRewards }>> = bonusData.byId
+
+/** Manually reviewed estimates at high rolls. Text fields reference Paraglide
+ *  messages so translating a tooltip never changes the rating or preset IDs. */
+export interface WaystoneRisk {
+  level: 'lethal' | 'dangerous' | 'annoying' | 'mild'
+  reason: string
+  combination?: string
+  mitigation?: string
+}
+
+// ExileData types are stable across roll tiers and client languages. New types
+// have no entry until reviewed, even when their rewards are already known.
+const riskByType = dangerData as Partial<Record<string, WaystoneRisk>>
 
 export interface WaystoneMod {
   /** Stable id from the poe2.re token -- used for selection sets and presets. */
@@ -17,6 +33,8 @@ export interface WaystoneMod {
    *  renderer splits on it. */
   text: string
   affix: WaystoneAffix
+  risk?: WaystoneRisk
+  rewards: WaystoneRewards
   /** Roll ranges per `#` placeholder in the mod text. Empty when the mod has no
    *  numeric component (e.g. "Players are periodically Cursed with Enfeeble"). */
   ranges: number[][]
@@ -45,6 +63,8 @@ function tokensToMods(data: WaystoneRegex[]): WaystoneMod[] {
     regex: m.regex,
     text: formatText(m.name),
     affix: m.prefix ? 'PREFIX' : 'SUFFIX',
+    risk: riskByType[bonuses[m.id]?.type],
+    rewards: bonuses[m.id]?.rewards ?? {},
     ranges: m.ranges,
     values: m.values,
     tags: m.tags,

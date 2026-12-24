@@ -16,6 +16,10 @@ Scalpel includes the following third-party software and data:
 
 - Scalpel matches the [RePoE modifier data](https://repoe-fork.github.io/) to poe.re modifier IDs to display base map bonuses. The bundled table is `src/shared/data/regex/map-rewards.json`.
 
+### ExileData waystone modifiers
+
+- Scalpel matches [ExileData PoE2 modifiers](https://docs.exiledata.dev/downloads) to poe2.re affixes to display base waystone bonuses. The bundled table is `src/shared/data/regex/waystone-rewards.json`. Scalpel assigns its own danger estimates.
+
 ### poe.ninja
 
 - Source: https://poe.ninja
@@ -58,8 +62,24 @@ Scalpel includes the following third-party software and data:
 
 - Source: https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2
 - License: MIT
-- Files: `packages/stream-viewer/src/assets/item-frame/` (item tooltip header and separator art),
-  `src/shared/data/stream/keystones-poe2.json` (keystone names and stat lines from its passive tree export)
+- Files: `packages/stream-viewer/src/assets/item-frame/` (item tooltip header and separator art)
+- Also: the passive tree data (`TreeData/<version>/tree.json`) that `packages/stream-viewer/scripts/sync-tree.mjs`
+  trims and hosts on live.scalpel.fourth.party for Scalpel Stream's Tree tab
+
+### PoB Redux (juddisjudd/pob-redux)
+
+- Source: https://github.com/juddisjudd/pob-redux
+- License: MIT, Copyright (c) 2026 Judd (full text in `packages/stream-viewer/src/tree/LICENSE-pob-redux.txt`)
+- Files: `packages/stream-viewer/src/tree/` (passive tree model, scene and WebGL renderer, ported to the stream viewer),
+  `packages/stream-viewer/src/assets/pob-redux-logo.png` (its icon, for the credit on the tree)
+- Also: its published passive tree art, hosted on live.scalpel.fourth.party by the same script. The art is Grinding
+  Gear Games'.
+
+### Path of Exile 2 passive tree export (grindinggear/poe2-skilltree-export)
+
+- Source: https://github.com/grindinggear/poe2-skilltree-export (Grinding Gear Games' official data export)
+- License: none stated
+- Files: `src/shared/data/stream/keystones-poe2.json` (keystone names and stat lines)
 
 ### Awakened PoE Trade (SnosMe/awakened-poe-trade)
 

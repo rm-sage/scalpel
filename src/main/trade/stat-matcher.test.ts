@@ -2976,6 +2976,28 @@ Corrupted`)
       expect(filters.find((f) => f.id === 'explicit.stat_2777224821')).toBeUndefined()
     })
 
+    // The trade stat text hard-codes the count of the reference roll ("1 Vaal Relic")
+    // where every other count mod carries a "#", but these roll 1-2 and the clipboard
+    // prints the real count with a plural noun. min 2 is honoured by the live search.
+    it.each([
+      ['Expeditions contain 1 Vaal Relic in Map', 'Expeditions contain 2 Vaal Relics in Map'],
+      [
+        'Expeditions contain 1 Additional Verisium Sentry in Map',
+        'Expeditions contain 2 Additional Verisium Sentries in Map',
+      ],
+    ])('matches a 2-roll against the hard-coded count in "%s"', (statText, clipboard) => {
+      _setStatEntriesForTests([{ id: 'explicit.stat_1', text: statText, type: 'explicit' }])
+      const search = (line: string) =>
+        matchItemMods(
+          [line],
+          [],
+          undefined,
+          makeItemInfo({ rarity: 'Rare', itemClass: 'Tablet', baseType: 'Expedition Tablet' }),
+        ).find((f) => f.id === 'explicit.stat_1')
+      expect(search(clipboard)).toMatchObject({ value: 2, min: 2, max: null, enabled: true })
+      expect(search(statText)).toMatchObject({ enabled: true })
+    })
+
     // The tablet's defining implicit is a two-line combined stat the trade API
     // stores singular ("Adds Abysses to a Map \n# use remaining"); the advanced
     // clipboard rebuild feeds the matcher the per-line fragments plus the joined
@@ -7892,6 +7914,8 @@ describe('PoE2 attribute and total resistance pseudos (end to end)', () => {
     { id: 'explicit.stat_fire_res', text: '+#% to Fire Resistance', type: 'explicit' },
     { id: 'explicit.stat_all_ele_res', text: '+#% to all Elemental Resistances', type: 'explicit' },
     { id: 'explicit.stat_chaos_res', text: '+#% to Chaos Resistance', type: 'explicit' },
+    { id: 'explicit.stat_life', text: '+# to maximum Life', type: 'explicit' },
+    { id: 'explicit.stat_mana', text: '+# to maximum Mana', type: 'explicit' },
   ]
 
   function poe2Filters(explicits: string[], implicits: string[] = [], itemClass = 'Amulets') {
@@ -7936,6 +7960,18 @@ describe('PoE2 attribute and total resistance pseudos (end to end)', () => {
     expect(filters.find((f) => f.id === TOTAL_STR)).toMatchObject({ value: 10, enabled: true })
     expect(filters.find((f) => f.id === 'explicit.stat_str_dex')?.enabled).toBe(false)
     expect(filters.find((f) => f.id === 'explicit.stat_dex')?.enabled).toBe(false)
+  })
+
+  it('counts 2 Life per Strength and 2 Mana per Intelligence', () => {
+    const filters = poe2Filters([
+      '+30 to Strength',
+      '+20 to Intelligence',
+      '+10 to all Attributes',
+      '+60 to maximum Life',
+      '+50 to maximum Mana',
+    ])
+    expect(filters.find((f) => f.id === 'pseudo.pseudo_total_life')?.value).toBe(60 + 2 * (30 + 10))
+    expect(filters.find((f) => f.id === 'pseudo.pseudo_total_mana')?.value).toBe(50 + 2 * (20 + 10))
   })
 
   it('adds an unchecked Total Resistance when the item has elemental and chaos resistance', () => {
