@@ -1,9 +1,15 @@
 import { withXcb, XCB_ATOM_WINDOW, type XcbSession } from './xcb'
 
 export interface ActiveWindowHandoff {
+  /** Whether the current X11 window manager identifies itself as wlroots. */
+  isWlroots(): boolean
   /** Publishes `overlay` as the active window while a window titled with one
-   *  of `gameTitles` is active. */
-  toOverlay(overlay: number, gameTitles: readonly string[]): void
+   *  of `gameTitles` is active. Returns true when this handoff owns
+   *  `_NET_ACTIVE_WINDOW`. */
+  toOverlay(overlay: number, gameTitles: readonly string[]): boolean
+  /** Whether this handoff still owns `_NET_ACTIVE_WINDOW`. Clears the recorded
+   *  handoff when another window became active. */
+  ownsActiveWindow(): boolean
   /** Restores the window `toOverlay` replaced, or none if it was destroyed,
    *  unless the window manager has activated another window since. */
   toGame(): void
@@ -16,6 +22,16 @@ function rootWindows({ root, read }: XcbSession, property: number): number[] | n
   return value && Array.from({ length: value.length >> 2 }, (_, i) => value.readUInt32LE(i * 4))
 }
 
+/** wlroots rejects cross-PID `xcb_set_input_focus` and bounces focus back to
+ *  the game, so the backend skips native input focus there and relies on the
+ *  `_NET_ACTIVE_WINDOW` handoff alone to break Wine's fullscreen pointer grab. */
+function isWlrootsSession(session: XcbSession): boolean {
+  const [wm = 0] = rootWindows(session, session.atom('_NET_SUPPORTING_WM_CHECK')) ?? []
+  if (wm === 0) return false
+  const name = session.read(wm, session.atom('_NET_WM_NAME'), session.atom('UTF8_STRING'))
+  return name?.toString('utf8') === 'wlroots wm'
+}
+
 /** Wine, including Proton 10, keeps a game in the foreground for as long as
  *  the root `_NET_ACTIVE_WINDOW` names it, and a foreground game that covers the
  *  whole screen holds an X pointer grab for its cursor clip. Giving the
@@ -25,15 +41,27 @@ function rootWindows({ root, read }: XcbSession, property: number): number[] | n
 export function activeWindowHandoff(): ActiveWindowHandoff {
   let replaced: { overlay: number; game: number } | null = null
   return {
-    toOverlay: (overlay, gameTitles) => {
+    isWlroots: () => withXcb(isWlrootsSession) ?? false,
+    toOverlay: (overlay, gameTitles) =>
       withXcb((session) => {
         const property = session.atom('_NET_ACTIVE_WINDOW')
         const [active = 0] = rootWindows(session, property) ?? []
-        if (active === 0 || active === overlay) return
+        if (active === overlay) return replaced?.overlay === overlay
+        if (active === 0) return false
         const title = session.read(active, session.atom('_NET_WM_NAME'), session.atom('UTF8_STRING'))
-        if (!title || !gameTitles.includes(title.toString('utf8'))) return
-        if (session.write(session.root, property, XCB_ATOM_WINDOW, [overlay])) replaced = { overlay, game: active }
-      })
+        if (!title || !gameTitles.includes(title.toString('utf8'))) return false
+        if (!session.write(session.root, property, XCB_ATOM_WINDOW, [overlay])) return false
+        replaced = { overlay, game: active }
+        return true
+      }) ?? false,
+    ownsActiveWindow: () => {
+      if (!replaced) return false
+      const { overlay } = replaced
+      const active = withXcb((session) => rootWindows(session, session.atom('_NET_ACTIVE_WINDOW')))
+      if (!active) return true
+      if (active[0] === overlay) return true
+      replaced = null
+      return false
     },
     toGame: () => {
       if (!replaced) return
