@@ -5,6 +5,7 @@ import { desktop, type OverlayInteraction } from '../desktop'
 import { OVERLAY_WINDOW_OPTS, platform } from '@scalpel/platform'
 import { GAME_TITLES } from '@shared/contracts/game-variant'
 import { getPoeVersion } from '../game-state'
+import { dropTopmostWhileFocused } from './topmost'
 
 interface CreateOptions {
   htmlEntry: string
@@ -48,6 +49,7 @@ export function createOverlayWindow({ htmlEntry, bounds, interaction }: CreateOp
   // windows, and lets the window's full bounds render including the taskbar
   // region (the default 'floating' level silently clips into the work area).
   win.setAlwaysOnTop(true, 'screen-saver')
+  dropTopmostWhileFocused(win)
   installOpacityHideShow(win, interaction)
   if (process.env.ELECTRON_RENDERER_URL) {
     void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}/${htmlEntry}`)

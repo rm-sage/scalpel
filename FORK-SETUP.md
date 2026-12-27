@@ -1,32 +1,36 @@
 # rm-sage/scalpel — personal fork
 
 A personal fork of [scalpelpoe/scalpel](https://github.com/scalpelpoe/scalpel) that
-tracks upstream automatically and carries **one** real feature on top:
+tracks upstream automatically and carries one feature and one fix on top:
 
 - **Open Craft of Exile** — a bindable hotkey that copies the hovered item (advanced
   `Ctrl+Alt+C` format) and opens it pre-imported in the [Craft of Exile](https://www.craftofexile.com)
   crafting simulator, mirroring Exiled Exchange 2 / Awakened PoE Trade's action.
+- **iCUE profile switching** — clicking an overlay makes Corsair iCUE stop switching
+  profiles for every program. Overlays drop always-on-top while one holds the focus, which
+  is the likely trigger. An earlier version of this shipped in `0.9.12-rmsage.1` and was
+  removed in June 2026.
 
-> An earlier iCUE focus-restore change was dropped (superseded by an external
-> workaround). Keeping the fork's divergence minimal is what makes the automatic
-> upstream sync below reliable.
+> Keeping the fork's divergence minimal is what makes the automatic upstream sync below
+> reliable.
 
 ## What differs from upstream
 
 The fork is intentionally a *thin* layer — `git diff upstream/main...main` should stay
-small. Three things diverge:
+small. Four things diverge:
 
 | Area | Change |
 |------|--------|
 | **The macro** | `src/shared/external-link.ts` (`craftOfExileUrl`), `src/main/evaluation.ts` (`createOpenCraftOfExileHandler`), `src/main/index.ts` (wiring + the `openCraftOfExile` action), `src/renderer/src/features/settings/tabs/utils.ts` (the macro list entry), plus tests. |
+| **The iCUE fix** | `src/main/windowing/topmost.ts`, called from `src/main/overlay.ts`, `src/main/windowing/window.ts` and `src/main/windowing/focus.ts` (`aroundNativeDialog`), plus tests. |
 | **Update feed** | `src/shared/endpoints.ts`: **only** the auto-update feed (`GITHUB_RELEASES_API`) and its manual-download fallback (`GITHUB_RELEASES_PAGE`) point at this fork. All game-data, issue, and support endpoints stay on upstream. |
 | **Version** | `package.json` carries a `-rmsage.N` suffix (see below). |
 
 Everything else — trade data, leagues, tier data, cheat-sheet prefabs, the plugin
 registry — is fetched from upstream unchanged.
 
-The fork's two non-version changes are protected by `src/shared/fork-invariants.test.ts`,
-which fails the test suite if a merge ever reverts the repoint or drops the macro. Since
+The fork's three non-version changes are protected by `src/shared/fork-invariants.test.ts`,
+which fails the test suite if a merge ever reverts the repoint or drops the macro or the iCUE fix. Since
 the sync only ships on a green suite, a bad merge can't auto-publish.
 
 ## How updates reach you

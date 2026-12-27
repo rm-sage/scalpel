@@ -2,6 +2,7 @@ import { BrowserWindow, screen } from 'electron'
 import { platform } from '@scalpel/platform'
 import { getSnapCanvasWindow, setSnapGhost } from './snap-canvas'
 import { firePoeLeaveHooks, getAuxiliaryScalpelWindows, getMainOverlay, overlays } from './state'
+import { setNativeDialogOpen } from './topmost'
 
 /** True if `win` is a registered secondary-overlay window. */
 export function isSecondaryOverlayWindow(win: BrowserWindow): boolean {
@@ -26,6 +27,7 @@ let nativeDialogCount = 0
 export async function aroundNativeDialog<T>(fn: () => Promise<T>): Promise<T> {
   const isFirst = nativeDialogCount === 0
   nativeDialogCount++
+  if (isFirst) setNativeDialogOpen(true)
   const demoted = isFirst ? collectScalpelWindows().filter((w) => w.isAlwaysOnTop()) : []
   for (const w of demoted) w.setAlwaysOnTop(false)
   try {
@@ -33,6 +35,7 @@ export async function aroundNativeDialog<T>(fn: () => Promise<T>): Promise<T> {
   } finally {
     nativeDialogCount--
     if (nativeDialogCount === 0) {
+      setNativeDialogOpen(false)
       for (const w of demoted) {
         if (w.isDestroyed()) continue
         w.setAlwaysOnTop(true, 'screen-saver')
