@@ -6,10 +6,11 @@ tracks upstream automatically and carries one feature and one fix on top:
 - **Open Craft of Exile** — a bindable hotkey that copies the hovered item (advanced
   `Ctrl+Alt+C` format) and opens it pre-imported in the [Craft of Exile](https://www.craftofexile.com)
   crafting simulator, mirroring Exiled Exchange 2 / Awakened PoE Trade's action.
-- **iCUE profile switching** — clicking an overlay makes Corsair iCUE stop switching
-  profiles for every program. Overlays drop always-on-top while one holds the focus, which
-  is the likely trigger. An earlier version of this shipped in `0.9.12-rmsage.1` and was
-  removed in June 2026.
+- **iCUE profile switching** — clicking an overlay made Corsair iCUE stop switching
+  profiles for every program. iCUE ignores a program change while the previous window is
+  always-on-top and exactly screen-sized, so overlays are now one pixel taller than the
+  screen. Dropping always-on-top while an overlay is focused does **not** work: it was
+  tried in June and December 2026, and iCUE checks after the focus has moved on.
 
 > Keeping the fork's divergence minimal is what makes the automatic upstream sync below
 > reliable.
@@ -22,7 +23,7 @@ small. Four things diverge:
 | Area | Change |
 |------|--------|
 | **The macro** | `src/shared/external-link.ts` (`craftOfExileUrl`), `src/main/evaluation.ts` (`createOpenCraftOfExileHandler`), `src/main/index.ts` (wiring + the `openCraftOfExile` action), `src/renderer/src/features/settings/tabs/utils.ts` (the macro list entry), plus tests. |
-| **The iCUE fix** | `src/main/windowing/topmost.ts`, called from `src/main/overlay.ts`, `src/main/windowing/window.ts` and `src/main/windowing/focus.ts` (`aroundNativeDialog`), plus tests. |
+| **The iCUE fix** | `packages/platform/src/native/screen-size.ts`, applied by `adoptOverlay` in `backend.ts` next to it, plus tests. |
 | **Update feed** | `src/shared/endpoints.ts`: **only** the auto-update feed (`GITHUB_RELEASES_API`) and its manual-download fallback (`GITHUB_RELEASES_PAGE`) point at this fork. All game-data, issue, and support endpoints stay on upstream. |
 | **Version** | `package.json` carries a `-rmsage.N` suffix (see below). |
 

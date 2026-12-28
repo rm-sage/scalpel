@@ -46,15 +46,16 @@ describe('fork invariant: the Craft of Exile macro is present', () => {
   })
 })
 
-// topmost.ts is fork-only, so a merge can't touch it, but the calls to it sit in
-// upstream files. Its own tests would stay green if a merge dropped them.
-describe('fork invariant: overlays drop always-on-top while focused (iCUE)', () => {
+// screen-size.ts is fork-only, so a merge can't touch it, but these lines are upstream's:
+// the hook that applies it, and the calls that send every overlay through the hook. Its
+// own tests would stay green if a merge dropped them.
+describe('fork invariant: overlays never exactly match a screen (iCUE)', () => {
   it.each([
-    ['src/main/overlay.ts', 'dropTopmostWhileFocused(overlayWindow)'],
-    ['src/main/windowing/window.ts', 'dropTopmostWhileFocused(win)'],
-    ['src/main/windowing/focus.ts', 'setNativeDialogOpen(true)'],
-  ])('%s still calls it', (file, call) => {
-    expect(readFileSync(file, 'utf8')).toContain(call)
+    ['packages/platform/src/native/backend.ts', "adoptOverlay: id === 'windows' ? avoidExactScreenSize"],
+    ['src/main/overlay.ts', 'windowTracker.adoptOverlay(overlayWindow)'],
+    ['src/main/windowing/window.ts', 'windowTracker.adoptOverlay(win)'],
+  ])('%s still applies it', (file, line) => {
+    expect(readFileSync(file, 'utf8')).toContain(line)
   })
 })
 

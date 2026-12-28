@@ -7,7 +7,6 @@ import { setGameAttached } from './game-presence'
 import { getPoeVersion, setPoeVersion } from './game-state'
 import { createOverlayCloseWatch, type OverlayCloseStage } from './overlay-close-watch'
 import { onOverlayFailure } from './windowing/overlay-failure'
-import { dropTopmostWhileFocused } from './windowing/topmost'
 import { loadTierData, refreshTierData } from './tier-data'
 import { loadPremiumMods, refreshPremiumMods } from './premium-mods'
 import { loadEndgameFilterSupport, refreshEndgameFilterSupport } from './trade/endgame-filter-support'
@@ -476,7 +475,6 @@ export function createOverlayWindow(version: 1 | 2 = 1, options?: CreateOverlayO
     },
   })
   windowTracker.adoptOverlay(overlayWindow)
-  dropTopmostWhileFocused(overlayWindow)
   rendererFailed = false
   onOverlayFailure(overlayWindow, releaseFailedOverlay)
 
