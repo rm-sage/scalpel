@@ -8,7 +8,7 @@ Scalpel is an Electron overlay for Path of Exile 1 & 2 — a transparent window 
 
 This is the **rmsage fork** of `scalpelpoe/scalpel`. Versioning is `<upstream major.minor.patch>-rmsage.N` (currently `1.0.4-rmsage.2`). **Do not hand-edit the version** — `scripts/set-fork-version.js` derives it on every sync: it takes the base from `upstream/main:package.json`, strips upstream's `-rcN`/`-beta` (so the build lands on the updater's stable channel), and picks `N` from existing `v<base>-rmsage.*` tags, resetting to 1 when the base changes. Releases ship by pushing a `v<version>` git tag (CI builds the installer).
 
-See **`FORK-SETUP.md`** for the full fork story. The fork-specific files are `.github/workflows/auto-sync.yml` (daily upstream merge → verify → auto-tag), `scripts/set-fork-version.js`, and `src/shared/fork-invariants.test.ts` — a tripwire that reds CI if a merge ever reverts the update-feed repoint, drops the Craft of Exile macro, or leaves a non-`-rmsage` version. If it fails after a sync, re-apply the reverted change; don't relax the assertion.
+See **`FORK-SETUP.md`** for the full fork story. The fork-specific files are `.github/workflows/auto-sync.yml` (daily upstream merge → verify → auto-tag), `scripts/set-fork-version.js`, and `src/shared/fork-invariants.test.ts` — a tripwire that reds CI if a merge ever reverts the update-feed repoint, drops the Craft of Exile macro or the iCUE fix, or leaves a non-`-rmsage` version. If it fails after a sync, re-apply the reverted change; don't relax the assertion.
 
 ## Commands
 

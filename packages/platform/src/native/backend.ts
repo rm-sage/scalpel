@@ -4,6 +4,7 @@ import { controllerTracker } from '../controller'
 import type { Backend, BackendId, WindowTracker } from '../types'
 import { captureElectronGame } from './capture'
 import { adoptMacOverlay, focusMacGame, trackContentBounds } from './macos'
+import { avoidExactScreenSize } from './screen-size'
 import { electronGameWindowSource } from './window-source'
 import { warpWindowsCursorTo } from './windows-pointer'
 import { activeWindowHandoff } from './x11-active-window'
@@ -194,7 +195,7 @@ export function createNativeBackend(id: Exclude<BackendId, 'hyprland'>): Backend
       focusOverlay: (win) => win.focus(),
       inputAllowed: () => true,
       overlayWindowOptions: () => ({ ...OVERLAY_WINDOW_OPTS }),
-      adoptOverlay: () => {},
+      adoptOverlay: id === 'windows' ? avoidExactScreenSize : () => {},
       beforeOverlayShow: (win, gameTitle) => {
         if (id !== 'x11') return
         try {

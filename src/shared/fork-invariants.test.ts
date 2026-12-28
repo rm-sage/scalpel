@@ -7,6 +7,7 @@
 // or the Craft of Exile macro can never auto-publish a build that would point users
 // back at upstream or lose the feature. If one of these assertions ever fails after
 // a sync, the fix is to re-apply the reverted change, not to relax the assertion.
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import pkg from '../../package.json'
 import { FORK_RELEASES_REPO, GITHUB_RELEASES_API, GITHUB_RELEASES_PAGE } from './endpoints'
@@ -42,6 +43,19 @@ describe('fork invariant: the Craft of Exile macro is present', () => {
       'https://www.craftofexile.com/?game=poe1&eimport=Item%20Class%3A%20Rings',
     )
     expect(craftOfExileUrl('anything', 2)).toContain('game=poe2')
+  })
+})
+
+// screen-size.ts is fork-only, so a merge can't touch it, but these lines are upstream's:
+// the hook that applies it, and the calls that send every overlay through the hook. Its
+// own tests would stay green if a merge dropped them.
+describe('fork invariant: overlays never exactly match a screen (iCUE)', () => {
+  it.each([
+    ['packages/platform/src/native/backend.ts', "adoptOverlay: id === 'windows' ? avoidExactScreenSize"],
+    ['src/main/overlay.ts', 'windowTracker.adoptOverlay(overlayWindow)'],
+    ['src/main/windowing/window.ts', 'windowTracker.adoptOverlay(win)'],
+  ])('%s still applies it', (file, line) => {
+    expect(readFileSync(file, 'utf8')).toContain(line)
   })
 })
 
