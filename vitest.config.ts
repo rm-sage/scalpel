@@ -9,6 +9,7 @@ export default defineConfig({
       '@shared': resolve(__dirname, 'src/shared'),
       '@renderer': resolve(__dirname, 'src/renderer/src'),
       '@main': resolve(__dirname, 'src/main'),
+      '@platform': resolve(__dirname, 'packages/platform/src'),
     },
   },
   test: {
@@ -32,6 +33,9 @@ export default defineConfig({
       ['src/**/*.test.ts', 'node'],
       ['scripts/**/*.test.mjs', 'node'],
     ],
+    // The icon barrel re-exports ~2,650 one-icon files, and every isolated jsdom test
+    // file that touches it reads them all again. Pre-bundling makes that one file.
+    deps: { optimizer: { client: { enabled: true, include: ['@icon-park/react'] } } },
     setupFiles: ['src/renderer/test-setup.ts'],
   },
   assetsInclude: ['**/*.png', '**/*.jpg', '**/*.svg'],

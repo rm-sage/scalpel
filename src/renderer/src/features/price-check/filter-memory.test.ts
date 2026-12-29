@@ -6,6 +6,8 @@ import {
   applyMemory,
   forgetItem,
   itemMemoryKey,
+  recallCategoryCurrency,
+  rememberCategoryCurrency,
   rememberSession,
   recallItem,
   snapshotSession,
@@ -67,7 +69,7 @@ describe('itemMemoryKey', () => {
 
 describe('snapshotSession', () => {
   it('returns null when nothing differs from the defaults', () => {
-    expect(snapshotSession(defaults, settings, null, defaults, settings, null)).toBeNull()
+    expect(snapshotSession(defaults, settings, defaults, settings)).toBeNull()
   })
 
   it('captures a toggle, a min edit and a ternary chip', () => {
@@ -76,7 +78,7 @@ describe('snapshotSession', () => {
       { ...defaults[1], enabled: true },
       { ...defaults[2], chipState: 'no' as const },
     ]
-    const snap = snapshotSession(current, settings, null, defaults, settings, null)
+    const snap = snapshotSession(current, settings, defaults, settings)
     expect(snap).not.toBeNull()
     expect(snap!.filters.map((x) => x.id)).toEqual(['explicit.a', 'explicit.b', 'misc.corrupted'])
     expect(snap!.filters[0].min).toBe(12)
@@ -85,19 +87,13 @@ describe('snapshotSession', () => {
   })
 
   it('captures a settings-only change', () => {
-    const snap = snapshotSession(defaults, { ...settings, statusOption: 'any' }, null, defaults, settings, null)
+    const snap = snapshotSession(defaults, { ...settings, statusOption: 'any' }, defaults, settings)
     expect(snap?.settings.statusOption).toBe('any')
-  })
-
-  it('captures a picked unid candidate', () => {
-    expect(snapshotSession(defaults, settings, 'Headhunter', defaults, settings, null)?.selectedUnique).toBe(
-      'Headhunter',
-    )
   })
 
   it('treats NaN from a cleared/garbled input as null', () => {
     const current = [{ ...defaults[0], min: Number.NaN }, defaults[1], defaults[2]]
-    const snap = snapshotSession(current, settings, null, defaults, settings, null)
+    const snap = snapshotSession(current, settings, defaults, settings)
     expect(snap!.filters[0].min).toBeNull()
   })
 })
@@ -107,10 +103,8 @@ describe('applyMemory', () => {
     const snap = snapshotSession(
       [{ ...defaults[0], min: 12, max: 15 }, { ...defaults[1], enabled: true }, defaults[2]],
       settings,
-      null,
       defaults,
       settings,
-      null,
     )!
     const out = applyMemory(defaults, snap)!
     expect(out[0]).toMatchObject({ min: 12, max: 15, enabled: true })
@@ -123,10 +117,8 @@ describe('applyMemory', () => {
     const snap = snapshotSession(
       [{ ...fresh[0], min: 1 }, { ...fresh[1], enabled: true }, fresh[2]],
       settings,
-      null,
       fresh,
       settings,
-      null,
     )!
     const out = applyMemory(fresh, snap)!
     expect(out[0].learned).toBe(true)
@@ -134,14 +126,7 @@ describe('applyMemory', () => {
   })
 
   it('refuses when the filter id sequence no longer matches', () => {
-    const snap = snapshotSession(
-      [{ ...defaults[0], min: 1 }, defaults[1], defaults[2]],
-      settings,
-      null,
-      defaults,
-      settings,
-      null,
-    )!
+    const snap = snapshotSession([{ ...defaults[0], min: 1 }, defaults[1], defaults[2]], settings, defaults, settings)!
     expect(applyMemory([defaults[0], defaults[2]], snap)).toBeNull()
     expect(applyMemory([defaults[1], defaults[0], defaults[2]], snap)).toBeNull()
   })
@@ -154,7 +139,7 @@ describe('memory store', () => {
   })
 
   const snap = (min: number) =>
-    snapshotSession([{ ...defaults[0], min }, defaults[1], defaults[2]], settings, null, defaults, settings, null)!
+    snapshotSession([{ ...defaults[0], min }, defaults[1], defaults[2]], settings, defaults, settings)!
 
   it('recalls what it remembered, per game', () => {
     rememberSession(storage, 1, 'k1', snap(5))
@@ -182,5 +167,54 @@ describe('memory store', () => {
     expect(recallItem(storage, 1, 'k1')).toBeNull()
     rememberSession(storage, 1, 'k1', snap(5))
     expect(recallItem(storage, 1, 'k1')).not.toBeNull()
+  })
+})
+
+describe('category currency memory', () => {
+  let storage: MapStorage
+  beforeEach(() => {
+    storage = new MapStorage()
+  })
+
+  it('remembers currency for Waystones and Tablet separately and per game', () => {
+    rememberCategoryCurrency(storage, 2, 'Waystones', 'exalted')
+    rememberCategoryCurrency(storage, 2, 'Tablet', 'divine')
+    expect(recallCategoryCurrency(storage, 2, 'Waystones')).toBe('exalted')
+    expect(recallCategoryCurrency(storage, 2, 'Tablet')).toBe('divine')
+    expect(recallCategoryCurrency(storage, 1, 'Waystones')).toBeNull()
+  })
+
+  it('ignores non-waystone/non-tablet item classes', () => {
+    rememberCategoryCurrency(storage, 2, 'Rings', 'exalted')
+    rememberCategoryCurrency(storage, 2, 'Foci', 'divine')
+    expect(recallCategoryCurrency(storage, 2, 'Rings')).toBeNull()
+    expect(recallCategoryCurrency(storage, 2, 'Foci')).toBeNull()
+    expect(storage.getItem('scalpel-pc-currency-poe2')).toBeNull()
+  })
+
+  it('clears a category override when set to null', () => {
+    rememberCategoryCurrency(storage, 2, 'Waystones', 'exalted')
+    rememberCategoryCurrency(storage, 2, 'Waystones', null)
+    expect(recallCategoryCurrency(storage, 2, 'Waystones')).toBeNull()
+  })
+
+  it('ignores invalid or cross-game currency values and corrupt storage', () => {
+    storage.setItem(
+      'scalpel-pc-currency-poe2',
+      JSON.stringify({ Waystones: 'chrome', Tablet: 'chaos', Rings: 'divine' }),
+    )
+    expect(recallCategoryCurrency(storage, 2, 'Waystones')).toBeNull()
+    expect(recallCategoryCurrency(storage, 2, 'Tablet')).toBe('chaos')
+    expect(recallCategoryCurrency(storage, 2, 'Rings')).toBeNull()
+
+    storage.setItem('scalpel-pc-currency-poe2', '{bad json')
+    expect(recallCategoryCurrency(storage, 2, 'Tablet')).toBeNull()
+  })
+
+  it('ignores Object.prototype keys', () => {
+    expect(recallCategoryCurrency(storage, 2, 'toString')).toBeNull()
+    expect(recallCategoryCurrency(storage, 2, 'constructor')).toBeNull()
+    rememberCategoryCurrency(storage, 2, 'toString', null)
+    expect(storage.getItem('scalpel-pc-currency-poe2')).toBeNull()
   })
 })

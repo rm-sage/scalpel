@@ -10,7 +10,7 @@ import {
   registerDiagnosticProvider,
 } from './diagnostics'
 import { getPoeVersion } from './game-state'
-import { focusGameWindow, isTypingInOverlay, setOverlayVisibilityListener } from './overlay'
+import { focusGameWindow, isOverOverlayPanel, isTypingInOverlay, setOverlayVisibilityListener } from './overlay'
 import { Key, platform } from '@scalpel/platform'
 import { advancedCopyTracker } from './trade/advanced-copy'
 import { hideFocusedOrAnyVisibleSecondaryOverlay, isAnyScalpelBrowserWindowFocused } from './windowing'
@@ -83,6 +83,7 @@ let hookSuspended = false
 let injecting = false
 let stashScrollEnabled = false
 let stashScrollModifier: 'Ctrl' | 'Shift' | 'Alt' = 'Ctrl'
+let overlayZoomEnabled = false
 let lastHookStartError: string | null = null
 let lastHookStopError: string | null = null
 let hookResumeTimer: ReturnType<typeof setTimeout> | null = null
@@ -345,6 +346,8 @@ export function startHotkeyListener(handler: () => void): void {
       const { x, y } = point
       if (x < tb.x || x > tb.x + tb.width || y < tb.y || y > tb.y + tb.height) return
       if (isStashGridArea(x, y, tb)) return
+      // The panel zooms on this wheel instead.
+      if (overlayZoomEnabled && isOverOverlayPanel(x, y)) return
       if (e.rotation > 0) {
         input.keyTap(Key.ArrowRight)
       } else if (e.rotation < 0) {
@@ -1020,6 +1023,12 @@ export function setStashScrollEnabled(enabled: boolean): void {
   stashScrollEnabled = enabled
 }
 
+/** Content zoom comes with the resizable overlay. While it's off, the wheel over
+ *  the panel still flips stash tabs. */
+export function setOverlayZoomEnabled(enabled: boolean): void {
+  overlayZoomEnabled = enabled
+}
+
 export function setStashScrollModifier(modifier: 'Ctrl' | 'Shift' | 'Alt'): void {
   stashScrollModifier = modifier
 }
@@ -1198,6 +1207,7 @@ function getHotkeyDiagnostics(): Record<string, unknown> {
     game: getPoeVersion(),
     hookStarted,
     hookSuspended,
+    mousePolled: input.mousePolled(),
     focusAway,
     suspendDepth,
     hotkeysSuspended: hotkeysAreSuspended(),

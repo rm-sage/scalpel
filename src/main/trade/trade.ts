@@ -21,8 +21,10 @@ import { harvestIcons } from './icon-cache'
 import { listingCopyText } from './listing-copy-text'
 import { getUniquesByBase } from './prices'
 import { adjustRateLimits, RateLimiter } from './rate-limiter'
-import { getStatEntries } from './stat-matcher/stats-cache'
+import { isEndgameFilterIndexed } from './endgame-filter-support'
+import { getStatEntries, statTextById } from './stat-matcher/stats-cache'
 import { normalizeTabletModKey, stripTabletMapScoping } from './stat-matcher/producers/tablets'
+import type { RegexTradeMod } from '@shared/contracts/regex'
 
 /** Trade pseudo id for "# Enchant Modifiers" — used to NOT-filter enchanted BPs. */
 export function resolveEnchantModsPseudoId(): string | null {
@@ -210,6 +212,8 @@ interface TradeListing {
     /** Unrevealed veiled affixes, in listing order (#693). Shown as grey "Veiled Mod" lines. */
     veiledSlots?: Array<'prefix' | 'suffix'>
     ilvl?: number
+    /** Level needed to equip the item. Absent when it has no level requirement. */
+    requiredLevel?: number
     sockets?: Array<{ group: number; sColour: string; rune?: SocketedRune }>
     gemLevel?: number
     quality?: number
@@ -1756,6 +1760,12 @@ function listingModStatIds(item: NonNullable<FetchEntry['item']>): Record<string
   return ids
 }
 
+/** Level needed to equip a listed item. PoE2 can wrap the name in a localization tag. */
+function listingRequiredLevel(item: NonNullable<FetchEntry['item']>): number | undefined {
+  const value = item.requirements?.find((r) => stripTradeTokens(r.name) === 'Level')?.values?.[0]?.[0]
+  return value ? parseInt(value, 10) || undefined : undefined
+}
+
 /** Item sockets with each PoE2 rune attached to the socket it sits in. */
 function socketsWithRunes(item: NonNullable<FetchEntry['item']>) {
   const { sockets, socketedItems } = item
@@ -1849,6 +1859,7 @@ export function parseFetchedListings(fetchedEntries: FetchEntry[]): TradeListing
               ? r.item.veiledMods.map((e) => (/^suffix/i.test(modEntryText(e)) ? 'suffix' : 'prefix'))
               : undefined,
             ilvl: r.item.ilvl,
+            requiredLevel: listingRequiredLevel(r.item),
             sockets: socketsWithRunes(r.item),
             gemLevel: (() => {
               const value = r.item.properties?.find((p) => stripTradeTokens(p.name) === 'Level')?.values?.[0]?.[0]
@@ -2376,6 +2387,7 @@ async function fetchAndMapListings(ids: string[], queryId: string): Promise<Trad
           foulbornMods: pickCategory(r.item.explicitMods, 'mutated'),
           desecratedMods: pickCategory(r.item.explicitMods, 'desecrated'),
           ilvl: r.item.ilvl,
+          requiredLevel: listingRequiredLevel(r.item),
           sockets: socketsWithRunes(r.item),
           // ExpandedListing surfaces these flags as status chips (Corrupted, Mirrored,
           // Unidentified); the regular trade path includes them, so map-regex listings
@@ -2402,14 +2414,26 @@ const MAP_MOD_TEXT_OVERRIDES: Record<string, string> = {
   'Rare Monsters have Volatile Cores': 'Rare Monsters have #% chance to have a Volatile Core',
 }
 
-/** Convert want/avoid mod texts to trade-API stat groups.
+/** Wording trade can flip to the opposite stat ("increased", "more", "faster"). */
+const REDUCING_TEXT_RE = /^-#|\b(?:reduced|less|fewer|slower)\b/i
+
+/** Trade value filter for "at least `min`" of a mod. When the matched stat is worded the
+ *  other way round ("costs #% reduced Tribute" is indexed as "#% increased Tribute"), the
+ *  roll is stored as a negative, so the minimum becomes a max. */
+function minimumRollFilter(text: string, statId: string, min: number | undefined): Record<string, unknown> {
+  if (!min) return {}
+  const storedNegative = REDUCING_TEXT_RE.test(text) && !REDUCING_TEXT_RE.test(statTextById(statId))
+  return storedNegative ? { max: -min } : { min }
+}
+
+/** Convert want/avoid mods to trade-API stat groups. A bare string means any roll.
  *  Compound mods use | separators and are tried part by part.
  *  Unresolvable texts are silently dropped.
  *  The optional `resolveText` param replaces the default matchModToStat-based
  *  resolver; when omitted, behavior is identical to before. */
 export function buildRegexStatGroups(
-  avoidTexts: string[],
-  wantTexts: string[],
+  avoidMods: Array<string | RegexTradeMod>,
+  wantMods: Array<string | RegexTradeMod>,
   wantMode: 'any' | 'all',
   modTextOverrides: Record<string, string> = {},
   resolveText?: (text: string) => string | null,
@@ -2435,15 +2459,14 @@ export function buildRegexStatGroups(
   }
   const resolver = resolveText ?? defaultResolver
 
-  const avoidFilters = avoidTexts.flatMap((t) => {
-    const statId = resolver(t)
-    return statId ? [{ id: statId, value: {} }] : []
-  })
-
-  const wantFilters = wantTexts.flatMap((t) => {
-    const statId = resolver(t)
-    return statId ? [{ id: statId, value: {} }] : []
-  })
+  const toFilters = (mods: Array<string | RegexTradeMod>): Array<{ id: string; value: Record<string, unknown> }> =>
+    mods.flatMap((mod) => {
+      const { text, min }: RegexTradeMod = typeof mod === 'string' ? { text: mod } : mod
+      const statId = resolver(text)
+      return statId ? [{ id: statId, value: minimumRollFilter(text, statId, min) }] : []
+    })
+  const avoidFilters = toFilters(avoidMods)
+  const wantFilters = toFilters(wantMods)
 
   const statGroups: Array<{
     type: string
@@ -2598,39 +2621,46 @@ function resolveWaystoneText(text: string): string | null {
   return null
 }
 
+interface WaystoneQuantityMinimums {
+  packSize: number | null
+  monsterEffectiveness: number | null
+  monsterRarity: number | null
+  itemRarity: number | null
+  dropChance: number | null
+}
+
+/** Trade's names for the waystone properties. "Magic Monsters" / "Rare Monsters" are the
+ *  old names of Monster Effectiveness / Monster Rarity. */
+const WAYSTONE_QUANTITY_FILTER_KEYS: Array<[keyof WaystoneQuantityMinimums, string]> = [
+  ['packSize', 'map_packsize'],
+  ['monsterEffectiveness', 'map_magic_monsters'],
+  ['monsterRarity', 'map_rare_monsters'],
+  ['itemRarity', 'map_iir'],
+  ['dropChance', 'map_bonus'],
+]
+
 export async function searchWaystonesByRegex(
   league: string,
   tier: number,
-  avoidTexts: string[],
-  wantTexts: string[],
+  avoidMods: Array<string | RegexTradeMod>,
+  wantMods: Array<string | RegexTradeMod>,
   wantMode: 'any' | 'all',
-  wantValues: Record<number, number>,
-  avoidValues: Record<number, number>,
   qualifiers: {
     corrupted: boolean
     uncorrupted: boolean
     delirious: boolean
     anyPack: boolean
+    rarity?: { normal: boolean; magic: boolean; rare: boolean }
+    revives?: { min: number; max: number }
   },
-  quantities: {
-    packSize: number | null
-    monsterEffectiveness: number | null
-    monsterRarity: number | null
-    itemRarity: number | null
-    dropChance: number | null
-  },
+  quantities: WaystoneQuantityMinimums,
   tradeStatus: string,
   tradePriceOption: string,
   collapseListings = true,
 ): Promise<TradeResult> {
-  // Per-mod magnitude thresholds are NOT sent to the trade search: buildRegexStatGroups
-  // emits value:{} (stat presence only), so the buy search matches any roll even though
-  // the generated regex encodes the >= threshold. Wiring min values is a follow-up.
-  void wantValues
-  void avoidValues
   await _ensureStatsLoaded()
   const dialect = TRADE_DIALECTS[getPoeVersion()]
-  const statGroups = buildRegexStatGroups(avoidTexts, wantTexts, wantMode, {}, resolveWaystoneText)
+  const statGroups = buildRegexStatGroups(avoidMods, wantMods, wantMode, {}, resolveWaystoneText)
 
   // Best-effort delirious/anyPack qualifiers, matched via matchModToStat (the stat DB
   // strips the numeric roll, so the placeholder-free text is what we match against).
@@ -2660,24 +2690,30 @@ export async function searchWaystonesByRegex(
   if (qualifiers.uncorrupted && !qualifiers.corrupted) miscQuery.corrupted = { option: 'false' }
 
   const mapFilters: Record<string, unknown> = { map_tier: { min: tier, max: tier } }
-  // Quantity & yield -> map_filters is DISABLED for now (not behaving on the trade
-  // side yet); the fields still drive the regex output. Re-enable by uncommenting:
-  //   const quantityFilterKeys: Array<[keyof typeof quantities, string]> = [
-  //     ['packSize', 'map_packsize'],
-  //     ['itemRarity', 'map_iir'],
-  //     ['dropChance', 'map_bonus'],
-  //   ]
-  //   for (const [key, filterId] of quantityFilterKeys) {
-  //     const v = quantities[key]
-  //     if (v && v > 0) mapFilters[filterId] = { min: v }
-  //   }
-  void quantities
+  // GGG indexes these inconsistently between leagues, and a dead key empties the whole
+  // search, so each one goes through the same remote allowlist as the price-check chips.
+  const addMapFilter = (key: string, value: { min?: number; max?: number }): void => {
+    if (isEndgameFilterIndexed(`map.${key}`)) mapFilters[key] = value
+  }
+  for (const [field, key] of WAYSTONE_QUANTITY_FILTER_KEYS) {
+    const min = quantities[field]
+    if (min && min > 0) addMapFilter(key, { min })
+  }
+  // Same no-op cases as the regex: the full 0-6 span and an inverted range.
+  const { revives, rarity } = qualifiers
+  if (revives && revives.min <= revives.max && (revives.min > 0 || revives.max < 6)) {
+    addMapFilter('map_revives', { min: revives.min, max: revives.max })
+  }
+
+  const typeFilters: Record<string, unknown> = { category: { option: 'map.waystone' } }
+  const selectedRarities = (['normal', 'magic', 'rare'] as const).filter((k) => rarity?.[k])
+  if (selectedRarities.length === 1) typeFilters.rarity = { option: selectedRarities[0] }
 
   const query: Record<string, unknown> = {
     status: { option: tradeStatus },
     stats: statGroups.length > 0 ? statGroups : [{ type: 'and', filters: [] }],
     filters: {
-      type_filters: { disabled: false, filters: { category: { option: 'map.waystone' } } },
+      type_filters: { disabled: false, filters: typeFilters },
       map_filters: { disabled: false, filters: mapFilters },
       ...(Object.keys(miscQuery).length > 0 ? { misc_filters: { disabled: false, filters: miscQuery } } : {}),
       trade_filters: {
@@ -2725,17 +2761,43 @@ const TABLET_TYPE_BASE_NAMES: Record<string, string> = {
   ritual: 'Ritual Tablet',
   overseer: 'Overseer Tablet',
   irradiated: 'Irradiated Tablet',
+  expedition: 'Expedition Tablet',
+}
+
+/** Covers every tablet type. The implicits don't: each type has its own
+ *  "Adds X to a Map / # use remaining" stat id. */
+const TABLET_USES_STAT_ID = 'pseudo.pseudo_number_of_uses_remaining'
+
+/** Tablet texts whose trade wording differs by more than the rolled number. */
+const TABLET_MOD_TEXT_OVERRIDES: Record<string, string> = {
+  'Abyssal Monsters have #% increased Effectiveness for each closed Pit, up to #%':
+    'Abyssal Monsters have #% increased Effectiveness for each closed Pit, up to 100%',
+  'The first # unearthed Runic Monsters will be Rare Monsters in Map':
+    'The first unearthed Runic Monster will be a Rare Monster in Map',
+}
+
+/** The regex tab's numbered (1-2) encounter rows are the Overseer versions of these mods.
+ *  Trade indexes those under their own ids; the regular ids, which tablet-mods.json maps
+ *  this wording to, have next to no rolls of 2 (probed 2026-12-26). */
+const OVERSEER_ENCOUNTER_STAT_IDS: Record<string, string> = {
+  'Map contains # additional Shrines': 'explicit.stat_3042527515',
+  'Map contains # additional Strongboxes': 'explicit.stat_3040603554',
+  'Map contains # additional Essences': 'explicit.stat_2162684861',
+  'Map contains # additional Azmeri Spirits': 'explicit.stat_775597083',
 }
 
 /** Tablet text -> trade stat id. tablet-mods.json first (handles the "...in Map"
  *  clipboard phrasing for mods present in that table), then raw matchModToStat, then a
  *  fallback that strips the map-scoping phrasing and retries - this catches mods newer
  *  than the tablet-mods.json snapshot whose only difference from the live stat text is
- *  the " in Map" scoping (e.g. Wombgift / Rare Breach Monster / Vruun lines). */
+ *  the " in Map" scoping (e.g. Wombgift / Rare Breach Monster / Vruun lines). Last, a
+ *  real number stands in for the placeholder, because some stat texts hard-code the
+ *  count ("Expeditions contain 1 Vaal Relic in Map") and never match a "#". */
 function resolveTabletText(text: string): string | null {
   for (const part of text.split('|')) {
-    const p = part.trim()
-    const mapped = TABLET_MOD_LOOKUP[normalizeTabletModKey(p)]
+    const raw = part.trim()
+    const p = TABLET_MOD_TEXT_OVERRIDES[raw] ?? raw
+    const mapped = OVERSEER_ENCOUNTER_STAT_IDS[p] ?? TABLET_MOD_LOOKUP[normalizeTabletModKey(p)]
     if (mapped) return mapped
     const cleaned = p.replace(/#%?/g, '').trim()
     const r = matchModToStat(cleaned, false, 'explicit') ?? matchModToStat(p, false, 'explicit')
@@ -2745,15 +2807,16 @@ function resolveTabletText(text: string): string | null {
       const sr = matchModToStat(stripped, false, 'explicit')
       if (sr?.statId) return sr.statId
     }
+    const counted = matchModToStat(p.replace('#', '1'), false, 'explicit')
+    if (counted?.statId) return counted.statId
   }
   return null
 }
 
 export async function searchTabletsByRegex(
   league: string,
-  wantTexts: string[],
+  wantMods: Array<string | RegexTradeMod>,
   wantMode: 'any' | 'all',
-  wantValues: Record<number, number>,
   rarity: { normal: boolean; magic: boolean; rare: boolean },
   typeFlags: Record<string, boolean>,
   uses: { enabled: boolean; value: number },
@@ -2761,11 +2824,14 @@ export async function searchTabletsByRegex(
   tradePriceOption: string,
   collapseListings = true,
 ): Promise<TradeResult> {
-  void wantValues
-  void uses
   await _ensureStatsLoaded()
   const dialect = TRADE_DIALECTS[getPoeVersion()]
-  const statGroups = buildRegexStatGroups([], wantTexts, wantMode, {}, resolveTabletText)
+  const statGroups = buildRegexStatGroups([], wantMods, wantMode, {}, resolveTabletText)
+  // Always its own required group: in "any" mode the mods sit in a count group,
+  // and the regex ANDs the uses term with them.
+  if (uses.enabled) {
+    statGroups.push({ type: 'and', filters: [{ id: TABLET_USES_STAT_ID, value: { min: uses.value } }] })
+  }
 
   const typeFilterFilters: Record<string, unknown> = { category: { option: 'map.tablet' } }
   const selectedRarities = (['normal', 'magic', 'rare'] as const).filter((k) => rarity[k])

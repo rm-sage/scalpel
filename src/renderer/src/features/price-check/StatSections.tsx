@@ -1,4 +1,5 @@
-import { Down, Right } from '@icon-park/react'
+import { useRef } from 'react'
+import { Close } from '@icon-park/react'
 import { m } from '@shared/paraglide/messages.js'
 import { zebraRowBg } from '../../shared/utils'
 import { isItemChip } from './stat-ranges'
@@ -61,17 +62,6 @@ export function uncheckSection(filters: StatFilter[], section: StatSection): Sta
   )
 }
 
-/** Drop collapsed sections that have a ticked row again (Reset, a preset chip, the
- *  warrant auto-narrowing), so an active filter is never hidden. Same set if none do. */
-export function reopenActiveSections(
-  collapsed: ReadonlySet<StatSection>,
-  filters: StatFilter[],
-): ReadonlySet<StatSection> {
-  const active = new Set(filters.filter((f) => f.enabled && !isItemChip(f)).map((f) => statSection(f.type)))
-  const next = [...collapsed].filter((section) => !active.has(section))
-  return next.length === collapsed.size ? collapsed : new Set(next)
-}
-
 const LABELS: Record<StatSection, () => string> = {
   defence: m.price_check_section_defence,
   weapon: m.price_check_section_weapon,
@@ -85,62 +75,90 @@ const LABELS: Record<StatSection, () => string> = {
   property: m.price_check_section_property,
 }
 
-// Distance from the label's top edge to its line: pt-1.5 (6px) plus half the 9px text.
-const LINE_TOP = 10
-// An unchecked StatFilterRow is drawn at 0.4 opacity, stripe included: 0.02 * 0.4.
-const FADED_STRIPE = 'rgba(255,255,255,0.008)'
+// Centre the divider on the 24px controls even with enlarged type.
+export const LINE_TOP = 'max(12px, 0.75em)'
 
-/** List background when labels are on: it starts at the first label's line, so that
- *  line is the list's top edge. The margin absorbs the label's top padding. */
-export const LABELED_LIST_STYLE = {
-  background: `linear-gradient(transparent ${LINE_TOP}px, rgba(0,0,0,0.2) ${LINE_TOP}px)`,
-  marginTop: -6,
+export function sectionLabel(section: StatSection): string {
+  return LABELS[section]()
 }
 
-/** A drawn row next to a label, with its position in the zebra striping. */
-export interface LabelNeighbor {
-  f: StatFilter
-  rowIdx: number
+/** Active filters in a category, beside its name. */
+export function DockCount({ count }: { count: number }): JSX.Element {
+  return <span className="ml-1 tabular-nums text-accent">{count}</span>
 }
 
-/** A thin line with the section name and its collapse chevron breaking it near the left
- *  edge. The background switches from the row above's stripe to the row below's exactly
- *  at the line. `above` / `below` are null where no row touches the label. */
+/** Clearing changes the selection. The regular search snapshot controls when rows disappear.
+ *
+ *  CategoryBar drives the `--dock-*` values as the list scrolls: the label slides along its line,
+ *  swapping its clear button for the count of active filters, until it is over its place in the bar. */
 export function SectionLabel({
   section,
-  above,
-  below,
-  fadeUnchecked,
-  collapsed,
-  onToggle,
+  rowIdx,
+  count,
+  onClear,
 }: {
   section: StatSection
-  above: LabelNeighbor | null
-  below: LabelNeighbor | null
-  fadeUnchecked: boolean
-  collapsed: boolean
-  onToggle: () => void
+  rowIdx: number
+  /** Active filters in the section, including rows hidden behind "more filters". */
+  count: number
+  onClear: () => void
 }): JSX.Element {
-  const stripe = (row: LabelNeighbor | null): string =>
-    row ? zebraRowBg(row.rowIdx, fadeUnchecked && !row.f.enabled ? FADED_STRIPE : undefined) : 'transparent'
-  const Chevron = collapsed ? Right : Down
+  const heading = useRef<HTMLSpanElement>(null)
+  const label = sectionLabel(section)
+  const clear = m.price_check_clear_section({ section: label })
+  const above = rowIdx === 0 ? 'transparent' : zebraRowBg(rowIdx - 1)
   return (
     <div
-      className="flex items-center gap-1.5 pt-1.5 pb-0.5 select-none"
-      style={{ background: `linear-gradient(${stripe(above)} ${LINE_TOP}px, ${stripe(below)} ${LINE_TOP}px)` }}
+      data-dock={section}
+      className="relative flex items-center gap-1.5 min-h-6 overflow-x-clip select-none text-[12px]"
+      style={{ background: `linear-gradient(${above} ${LINE_TOP}, ${zebraRowBg(rowIdx)} ${LINE_TOP})` }}
     >
-      <span className="h-px w-1.5 bg-white/15" />
-      {/* The ::before widens the click target without making the label taller. */}
-      <button
-        type="button"
-        aria-expanded={!collapsed}
-        onClick={onToggle}
-        className="relative flex items-center gap-1 p-0 rounded-none bg-transparent hover:bg-transparent active:bg-transparent text-[9px] leading-none font-semibold uppercase tracking-wider text-text-dim hover:text-text before:absolute before:-inset-x-1.5 before:-top-1.5 before:-bottom-0.5 before:content-['']"
+      <span
+        className="h-px w-1.5 shrink-0 origin-left bg-white/15"
+        style={{ transform: 'scaleX(var(--dock-stub, 1))' }}
+      />
+      <span
+        ref={heading}
+        data-dock-label
+        tabIndex={-1}
+        // Capitals sit below the middle of their line box, so lift them onto the line.
+        // Above the bar, so it stays in sight while it crosses into it.
+        className="relative z-30 -top-[0.06em] min-w-0 break-words text-[12px] font-semibold uppercase tracking-wider text-text-dim"
+        style={{ transform: 'translateX(var(--dock-x, 0))', opacity: 'var(--dock-label, 1)' }}
       >
-        {LABELS[section]()}
-        <Chevron size={9} theme="outline" fill="currentColor" className="flex" />
-      </button>
-      <span className="h-px flex-1 bg-white/15" />
+        {label}
+        {count > 0 && (
+          <span
+            aria-hidden="true"
+            className="absolute left-full top-0 whitespace-nowrap pointer-events-none"
+            style={{ opacity: 'var(--dock-in, 0)' }}
+          >
+            <DockCount count={count} />
+          </span>
+        )}
+      </span>
+      {count > 0 && (
+        // The margins cancel the padding, which is only there to widen the click target.
+        <button
+          type="button"
+          className="-mx-1 min-h-6 shrink-0 flex items-center px-1 py-0 text-[12px] bg-transparent hover:bg-transparent active:bg-transparent text-text-dim hover:text-text"
+          style={{ transform: 'translateX(var(--dock-x, 0))', opacity: 'var(--dock-out, 1)' }}
+          aria-label={clear}
+          title={clear}
+          onClick={() => {
+            // The button disappears once its last checked row is cleared.
+            heading.current?.focus({ preventScroll: true })
+            onClear()
+          }}
+        >
+          <Close size="0.75em" theme="outline" fill="currentColor" className="flex" aria-hidden />
+        </button>
+      )}
+      <span
+        data-dock-wire
+        className="h-px flex-1 bg-white/15"
+        style={{ transform: 'translateX(var(--dock-wire, 0))' }}
+      />
     </div>
   )
 }

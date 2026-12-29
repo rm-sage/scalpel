@@ -38,6 +38,7 @@ import {
   suspendHotkeys,
   resumeHotkeys,
   suspendHotkeysForFocusAway,
+  setOverlayZoomEnabled,
   setStashScrollEnabled,
   setStashScrollModifier,
   setWheelClickEnabled,
@@ -137,6 +138,7 @@ import { createTray, refreshTrayMenu } from './app/tray'
 import { startLiveServices } from './app/lifecycle'
 import { getOverlayAttachStrategy } from './experimental'
 import { relaunchApp } from './relaunch'
+import { applyGpuWorkaround } from './gpu-workaround'
 
 // ---- Linux display-server setup --------------------------------------------
 
@@ -177,6 +179,7 @@ const store = new Store<AppSettings>({
     tradeAffixesPrechecked: 'default',
     tradePoe2CraftingReadyDefault: true,
     tradeShowSearchLabels: true,
+    tradeSearchOnHover: true,
     chatCommands: [],
     appMacros: [],
     stashScrollEnabled: false,
@@ -208,6 +211,9 @@ const store = new Store<AppSettings>({
     onboardingCompleted: false,
   },
 })
+
+// Chromium only reads its switches before `ready`, so this can't move later.
+applyGpuWorkaround(store.get('disableGpuRasterization'))
 
 // Backfill defaults for keys added after initial release
 if (store.get('reloadOnSave') === undefined) store.set('reloadOnSave', true)
@@ -583,8 +589,7 @@ app.whenReady().then(() => {
     const overlayWin = getOverlayWindow()
     if (!overlayWin || overlayWin.isDestroyed()) return
     if (action === 'openAudit') {
-      onHotkeyFired()
-      overlayWin.webContents.send('open-view', 'audit')
+      void onHotkeyFired('audit')
     } else {
       const view = APP_MACRO_VIEWS[action] ?? 'setup'
       overlayWin.webContents.send('open-view', view)
@@ -686,6 +691,7 @@ app.whenReady().then(() => {
   })
   subscribeToPoeMoves()
   setStashScrollEnabled(store.get('stashScrollEnabled') ?? false)
+  setOverlayZoomEnabled(store.get('overlayResizable') ?? false)
   setStashScrollModifier(store.get('stashScrollModifier') ?? 'Ctrl')
   setWheelClickToggleKey(store.get('wheelClickToggleKey'))
   if (!IS_E2E) setWheelClickEnabled(store.get('wheelClickEnabled') ?? false)

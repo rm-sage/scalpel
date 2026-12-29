@@ -25,11 +25,14 @@ import { PriceCheck } from '../features/price-check'
 import { PriceCheckSkeleton } from '../features/price-check/PriceCheckSkeleton'
 import { SnapGhosts } from './SnapGhosts'
 import { PanelResize } from './PanelResize'
+import { usePanelZoom } from './usePanelZoom'
+import { useReadingAnchor } from './useReadingAnchor'
 import { panelLayout, PANEL_TOP, SISTER_WIDTH, type GameBounds, type PanelSize } from './size'
 import { TitleBar } from './TitleBar'
 import { ErrorBanner } from '../components/ErrorBanner'
 import { UpdateBanner } from './UpdateBanner'
 import { FilterInfoBanner } from './FilterInfoBanner'
+import { useFilterSync } from './useFilterSync'
 import { AuditView } from './AuditView'
 import { Notice } from './Notice'
 import { SisterOverlay } from './SisterOverlay'
@@ -53,6 +56,7 @@ import { PluginErrorBanner } from '../plugins/PluginErrorBanner'
 import { usePluginAutoUpdate } from '../plugins/use-plugin-auto-update'
 import type { BrokenPlugin } from '../plugins/PluginErrorBanner'
 import { restorableView, type View } from './view'
+import { usePanelView } from './usePanelView'
 
 /** Shape published to globalThis.__scalpel so the plugin SDK can read live
  *  icon maps without importing renderer-internal modules directly. */
@@ -62,7 +66,7 @@ interface ScalpelGlobal {
 }
 
 export default function App(): JSX.Element {
-  const [view, setView] = useState<View>('idle')
+  const { view, setView, openView, closeView, closing } = usePanelView()
   // External requests to focus a specific settings tab (e.g. cheat-sheets
   // overlay's "Open Sheet Settings" button). Counter bumps each time so
   // SettingsPanel can detect re-requests for the same tab. Cleared whenever
@@ -72,7 +76,6 @@ export default function App(): JSX.Element {
   useEffect(() => {
     if (view !== 'setup') setSettingsTabRequest(null)
   }, [view])
-  const [closing, setClosing] = useState(false)
   const showCountRef = useRef(0)
   const wasHiddenRef = useRef(true)
   const showAnimDone = useRef(false)
@@ -105,9 +108,6 @@ export default function App(): JSX.Element {
   const [selectedQualityBpIndex, setSelectedQualityBpIndex] = useState<number | null>(null)
   const [selectedStrandBpIndex, setSelectedStrandBpIndex] = useState<number | null>(null)
   const prevItemKey = useRef<string>('')
-  const priceCheckPending = useRef(false)
-  const auditPending = useRef(false)
-  const filterHotkeyPending = useRef(false)
   // Set when a click inside the tier sister fires lookup-base-type. Consumed by
   // the next overlay-data arrival so that drill-down synth items don't invalidate
   // the tier sister freeze (real hotkey arrivals will, since they leave it false).
@@ -210,20 +210,16 @@ export default function App(): JSX.Element {
     },
   })
 
-  const updateSetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K]): void => {
+  const updateSetting = useCallback(<K extends keyof AppSettings>(key: K, value: AppSettings[K]): void => {
     window.api.setSetting(key, value)
     setSettings((prev) => (prev ? { ...prev, [key]: value } : prev))
-  }
+  }, [])
   const regexTryHotkey = createTryHotkey(() => settings as RuntimeSettings, poeVersion ?? 1, showSettingsError)
 
   // Elevation warning
   const [needsElevation, setNeedsElevation] = useState(false)
 
-  // Online filter update tracking
-  const [updatedOnlineFilters, setUpdatedOnlineFilters] = useState<Set<string>>(new Set())
-  const [checkingUpdate, setCheckingUpdate] = useState(false)
-  const [updatingFilter, setUpdatingFilter] = useState(false)
-  const [mergeMessage, setMergeMessage] = useState<string | null>(null)
+  const filterSync = useFilterSync(settings?.activeProfile?.filterPath)
 
   const currentZone = useCurrentZone()
 
@@ -314,7 +310,7 @@ export default function App(): JSX.Element {
         if (dragOffsetRef.current.x !== 0 || dragOffsetRef.current.y !== 0) return
         setCursorSide(side)
       }),
-      window.api.onOverlayData((data) => {
+      window.api.onOverlayData((data, requested) => {
         // Tier-sister freeze: a drill-down click set the flag, so leave the freeze
         // alone (the synth item often has empty baseTypes). Anything else (real
         // hotkey, search combobox, etc.) is a genuine new arrival -- drop the
@@ -338,74 +334,49 @@ export default function App(): JSX.Element {
           prevItemKey.current = itemKey
         }
 
-        if (auditPending.current) {
-          auditPending.current = false
-          setView('audit')
-        } else if (priceCheckPending.current) {
-          priceCheckPending.current = false
-        } else if (filterHotkeyPending.current) {
-          // User pressed the filter hotkey: always jump to item view, even if the same
-          // item was already loaded on another tab (e.g. pricecheck).
-          filterHotkeyPending.current = false
-          setView('item')
-        } else if (isNewItem) {
-          // New item from hotkey: always go to item view
-          setView('item')
-        } else {
-          // Same item re-shown (e.g. after zone transition, or re-picking the same row
-          // from the search combobox): re-show if hidden, and also leave the notice views
-          // ('no-item', 'no-filter') since the user explicitly surfaced an item.
-          setView((prev) => (prev === 'idle' || prev === 'no-item' || prev === 'no-filter' ? 'item' : prev))
-        }
+        // A refresh (an edit, a filter reload) asks for no view: it must not change
+        // tabs, or open a panel the user closed. The one exception is the no-filter
+        // notice, which is out of date once an item has been evaluated.
+        if (requested) openView(requested)
+        else setView((prev) => (prev === 'no-filter' ? 'item' : prev))
       }),
       window.api.onPriceCheck((data) => {
         setPriceCheckData({ ...data, _key: Date.now() } as typeof data & { _key: number })
       }),
-      window.api.onFilterHotkeyOpen(() => {
-        filterHotkeyPending.current = true
-      }),
       window.api.onPriceCheckOpen(() => {
-        priceCheckPending.current = true
         // Keep the previous priceCheckData mounted until the new data arrives -- nulling
         // here unmounts the sister mid-drill-down, which re-plays its slide animation and
         // loses its internal entry state. Showing one frame of stale data is cheaper than
         // losing the "stay open across clicks" behavior users expect.
-        setView('pricecheck')
+        openView('pricecheck')
       }),
-      window.api.onNoFilterLoaded(() => setView('no-filter')),
-      window.api.onNoItemInClipboard(() => setView('no-item')),
+      window.api.onNoFilterLoaded(() => openView('no-filter')),
+      window.api.onNoItemInClipboard(() => openView('no-item')),
       window.api.onOverlayHide(() => {
         window.api.reportOverlayHide('received')
         cancelDragRef.current?.()
-        setClosing(true)
-        setTimeout(() => {
-          setClosing(false)
-          setView('idle')
+        closeView(() => {
           // The second frame only starts once the one without the panel is out, so a
           // late report means painting is stuck even though this code is running.
           // A covered window gets no frames at all, which is not a stall.
           if (document.hidden) window.api.reportOverlayHide('painted')
           else requestAnimationFrame(() => requestAnimationFrame(() => window.api.reportOverlayHide('painted')))
-        }, 150)
+        })
       }),
-      window.api.onOpenSettings(() => setView('setup')),
+      window.api.onOpenSettings(() => openView('setup')),
       window.api.onOpenView((v, tab) => {
-        if (v === 'audit') {
-          auditPending.current = true
-        } else {
-          const valid = ['setup', 'dust', 'divcards', 'regex', 'livehits'] as const
-          if (!valid.includes(v as (typeof valid)[number])) return
-          // Don't reopen tabs that the active game has disabled (e.g. regex on PoE2).
-          const active = getGameFeatures(settings?.poeVersion ?? 1)
-          if (v === 'dust' && !active.dustExplorer) return
-          if (v === 'divcards' && !active.divCards) return
-          if (v === 'regex' && !active.regexTool) return
-          setView(v as View)
-          // Optional second arg: the settings sub-tab to focus. Bump a
-          // counter alongside so re-opens to the same tab still re-trigger
-          // the switch in SettingsPanel.
-          if (v === 'setup' && tab) setSettingsTabRequest((prev) => ({ tab, n: (prev?.n ?? 0) + 1 }))
-        }
+        const valid = ['setup', 'dust', 'divcards', 'regex', 'livehits'] as const
+        if (!valid.includes(v as (typeof valid)[number])) return
+        // Don't reopen tabs that the active game has disabled (e.g. regex on PoE2).
+        const active = getGameFeatures(settings?.poeVersion ?? 1)
+        if (v === 'dust' && !active.dustExplorer) return
+        if (v === 'divcards' && !active.divCards) return
+        if (v === 'regex' && !active.regexTool) return
+        openView(v as View)
+        // Optional second arg: the settings sub-tab to focus. Bump a
+        // counter alongside so re-opens to the same tab still re-trigger
+        // the switch in SettingsPanel.
+        if (v === 'setup' && tab) setSettingsTabRequest((prev) => ({ tab, n: (prev?.n ?? 0) + 1 }))
       }),
       window.api.onGameBounds((bounds) => setGameBounds(bounds)),
       window.api.onSkipAnimation(() => {
@@ -413,13 +384,6 @@ export default function App(): JSX.Element {
       }),
       window.api.onSettingUpdated((key, value) => {
         setSettings((prev) => (prev ? { ...prev, [key]: value } : prev))
-      }),
-      window.api.onOnlineFilterChanged((changed) => {
-        setUpdatedOnlineFilters((prev) => {
-          const next = new Set(prev)
-          for (const c of changed) next.add(c.name)
-          return next
-        })
       }),
     ]
 
@@ -457,11 +421,7 @@ export default function App(): JSX.Element {
 
   const close = (): void => {
     cancelDragRef.current?.()
-    setClosing(true)
-    setTimeout(() => {
-      setClosing(false)
-      setView('idle')
-    }, 150)
+    closeView()
     window.api.closeOverlay()
   }
 
@@ -475,7 +435,14 @@ export default function App(): JSX.Element {
     savedOffset,
     hasSister,
   )
-  const { leftMountX, rightMountX, basePanelLeft, offset: dragOffset, zoom, sisterLeft } = layout
+  const { leftMountX, rightMountX, basePanelLeft, offset: dragOffset, zoom: frameScale, sisterLeft } = layout
+  // Keep saved dimensions in the original frame units, including automatic
+  // sizing on high-resolution displays. Zoom only changes the content area.
+  // It comes with the resizable overlay, so a saved zoom waits while that's off.
+  const zoomEnabled = settings?.overlayResizable ?? false
+  const zoom = (zoomEnabled ? settings?.overlayZoom : null) ?? frameScale
+  const contentWidth = layout.visualWidth / zoom
+  const contentMaxHeight = (layout.maxHeight * frameScale) / zoom
 
   const skipAnimRef = useRef(false)
   const isMounted = dragOffset.x === 0 && dragOffset.y === 0
@@ -485,6 +452,23 @@ export default function App(): JSX.Element {
   const snapTargetRef = useRef<'left' | 'right' | null>(null)
   snapTargetRef.current = snapTarget
   const isHidden = view === 'idle' && !closing && !justUpdated
+
+  const rememberRow = useReadingAnchor(contentRef, zoom, resizePreview, settings?.overlaySize)
+  const changeZoom = useCallback(
+    (value: number | null, event: WheelEvent | KeyboardEvent) => {
+      rememberRow(event)
+      updateSetting('overlayZoom', value)
+    },
+    [rememberRow, updateSetting],
+  )
+  const showZoom = usePanelZoom(
+    wrapperRef,
+    zoomEnabled && !isHidden && !closing,
+    settings?.overlayZoom,
+    frameScale,
+    layout.maxHeight * frameScale,
+    changeZoom,
+  )
 
   // Increment showCount only on hidden -> visible transition
   if (wasHiddenRef.current && !isHidden) {
@@ -561,7 +545,7 @@ export default function App(): JSX.Element {
     }
     document.body.classList.add('dragging')
     const SNAP_RANGE = 60
-    const scaleStr = zoom === 1 ? '' : ` scale(${zoom})`
+    const scaleStr = frameScale === 1 ? '' : ` scale(${frameScale})`
     const setTranslate = (el: HTMLElement | null, x: number, y: number): void => {
       if (!el) return
       // Zoom already sizes the main panel. The sister panels still need their scale transform during drag and snap.
@@ -704,11 +688,11 @@ export default function App(): JSX.Element {
     observer.observe(title)
     return () => observer.disconnect()
   }, [hasSister])
-  const sisterMaxHeight = layout.fitHeight - navHeight
+  const sisterMaxHeight = Math.max(0, layout.fitHeight - navHeight)
   // Short panels scroll their header controls together with the list.
   const compactBelow = view === 'pricecheck' ? 460 : view === 'regex' ? 645 : 0
   const compactClass = view === 'pricecheck' ? ' compact-price' : ' compact-regex'
-  const compact = layout.maxHeight < compactBelow * (settings?.fontScale ?? 1)
+  const compact = contentMaxHeight < compactBelow * (settings?.fontScale ?? 1)
 
   // Compute baseTypes for the tier sister on the filter page. Uses the shared
   // getActiveMatch so the sister's items match whatever tier FilterPanel is showing.
@@ -800,10 +784,10 @@ export default function App(): JSX.Element {
             league={settings?.activeProfile?.league ?? ''}
             uniqueTier={tierSisterData?.uniqueTier}
             left={sisterLeft}
-            top={PANEL_TOP + navHeight * zoom}
+            top={PANEL_TOP + navHeight * frameScale}
             width={SISTER_WIDTH}
             dragOffset={dragOffset}
-            scale={zoom}
+            scale={frameScale}
             scaleOrigin={cursorSide === 'left' ? 'top right' : 'top left'}
             maxHeight={sisterMaxHeight}
             onDrillDown={() => {
@@ -819,10 +803,10 @@ export default function App(): JSX.Element {
             league={priceCheckData.league}
             chaosPerDivine={priceCheckData.chaosPerDivine}
             left={sisterLeft}
-            top={PANEL_TOP + navHeight * zoom}
+            top={PANEL_TOP + navHeight * frameScale}
             width={SISTER_WIDTH}
             dragOffset={dragOffset}
-            scale={zoom}
+            scale={frameScale}
             scaleOrigin={cursorSide === 'left' ? 'top right' : 'top left'}
             maxHeight={sisterMaxHeight}
           />
@@ -848,7 +832,7 @@ export default function App(): JSX.Element {
           }}
         >
           {/* Size content at its final scale before Chromium animates the panel (#337). */}
-          <div style={{ zoom, width: layout.width }}>
+          <div style={{ zoom, width: contentWidth }}>
             <div
               ref={panelRef}
               key={isHidden ? 'hidden' : `show-${showCountRef.current}`}
@@ -872,7 +856,7 @@ export default function App(): JSX.Element {
                           ? 'panel-slide-in-left 0.2s ease-out'
                           : 'panel-slide-in 0.2s ease-out'
                         : 'panel-fade-in 0.15s ease-out',
-                maxHeight: layout.maxHeight,
+                maxHeight: contentMaxHeight,
                 // Room for the resize grips.
                 paddingBottom: settings?.overlayResizable ? 6 : 0,
                 paddingRight: settings?.overlayResizable && cursorSide === 'left' ? 5 : 0,
@@ -884,6 +868,9 @@ export default function App(): JSX.Element {
             >
               <TitleBar
                 panelWidth={layout.width}
+                maxHeight={Math.max(44, layout.maxHeight * 0.4)}
+                scale={frameScale / zoom}
+                zoomPercent={showZoom ? Math.round(zoom * 100) : undefined}
                 fontScale={settings?.fontScale}
                 view={view}
                 overlayData={overlayData}
@@ -922,34 +909,13 @@ export default function App(): JSX.Element {
               />
 
               {view === 'item' && settings?.activeProfile?.filterPath && (
-                <FilterInfoBanner
-                  filterPath={settings.activeProfile.filterPath}
-                  updatedOnlineFilters={updatedOnlineFilters}
-                  checkingUpdate={checkingUpdate}
-                  updatingFilter={updatingFilter}
-                  mergeMessage={mergeMessage}
-                  onQuickUpdate={() => window.api.quickUpdateFilter()}
-                  onCheckForUpdate={async () => {
-                    await window.api.checkForOnlineUpdate()
-                  }}
-                  onFilterUpdated={(activeFile) => {
-                    setUpdatedOnlineFilters((prev) => {
-                      const next = new Set(prev)
-                      for (const name of prev) {
-                        if (name.replace(/[<>:"/\\|?*]/g, '_') + '-local' === activeFile) next.delete(name)
-                      }
-                      return next
-                    })
-                  }}
-                  onMergeMessage={setMergeMessage}
-                  onSetUpdatingFilter={setUpdatingFilter}
-                  onSetCheckingUpdate={setCheckingUpdate}
-                />
+                <FilterInfoBanner filterPath={settings.activeProfile.filterPath} filterSync={filterSync} />
               )}
 
               {/* Content */}
               <div
                 ref={contentRef}
+                style={view === 'regex' ? { containerType: 'inline-size', containerName: 'regex' } : undefined}
                 className={
                   (isFullHeightView ? 'flex flex-col flex-1 overflow-hidden' : 'flex-1 overflow-y-auto p-3') +
                   ' relative' +
@@ -961,6 +927,7 @@ export default function App(): JSX.Element {
                 <ErrorBanner message={settingsError} tone={settingsErrorTone} />
                 {view === 'setup' && settings && (
                   <SettingsPanel
+                    layout={layout}
                     settings={settings}
                     onSettingsChange={(s) => setSettings(s)}
                     mode="overlay"
@@ -968,13 +935,6 @@ export default function App(): JSX.Element {
                     currentItem={overlayData?.item}
                     onError={showSettingsError}
                     tabRequest={settingsTabRequest}
-                    onOnlineFilterUpdated={(name) =>
-                      setUpdatedOnlineFilters((prev) => {
-                        const next = new Set(prev)
-                        next.delete(name)
-                        return next
-                      })
-                    }
                   />
                 )}
                 {view === 'no-filter' && (
@@ -1000,33 +960,35 @@ export default function App(): JSX.Element {
                   </>
                 )}
                 {view === 'item' && overlayData && (
-                  <FilterPanel
-                    key={searchId}
-                    data={overlayData}
-                    selectedBpIndex={selectedBpIndex}
-                    onSelectBp={setSelectedBpIndex}
-                    selectedQualityBpIndex={selectedQualityBpIndex}
-                    onSelectQualityBp={setSelectedQualityBpIndex}
-                    selectedStrandBpIndex={selectedStrandBpIndex}
-                    onSelectStrandBp={setSelectedStrandBpIndex}
-                    onClose={close}
-                    onOpenAudit={() => {
-                      setAuditBlockIndex(null)
-                      setView('audit')
-                    }}
-                    onOpenTools={features.socketRecolor ? () => setView('tools') : undefined}
-                    onOpenDustExplore={features.dustExplorer ? () => setView('dust') : undefined}
-                    onOpenDivExplore={features.divCards ? () => setView('divcards') : undefined}
-                    onOpenWiki={externalLinkHandler('wiki', overlayData?.item)}
-                    onOpenPoeDb={externalLinkHandler('poedb', overlayData?.item)}
-                    onOpenNinja={ninjaLinkHandler(overlayData?.item, overlayData?.priceInfo)}
-                    tierSisterOpen={tierSisterOpen}
-                    onToggleTierSister={() => setTierSisterOpen((v) => !v)}
-                    tierSisterSide={cursorSide === 'left' ? 'right' : 'left'}
-                    currentZone={currentZone}
-                    useCurrentZoneAreaLevel={settings?.useCurrentZoneAreaLevel ?? false}
-                    onToggleZoneAreaLevel={handleToggleZoneAreaLevel}
-                  />
+                  <div className={filterSync.locked ? 'pointer-events-none opacity-50' : undefined}>
+                    <FilterPanel
+                      key={searchId}
+                      data={overlayData}
+                      selectedBpIndex={selectedBpIndex}
+                      onSelectBp={setSelectedBpIndex}
+                      selectedQualityBpIndex={selectedQualityBpIndex}
+                      onSelectQualityBp={setSelectedQualityBpIndex}
+                      selectedStrandBpIndex={selectedStrandBpIndex}
+                      onSelectStrandBp={setSelectedStrandBpIndex}
+                      onClose={close}
+                      onOpenAudit={() => {
+                        setAuditBlockIndex(null)
+                        setView('audit')
+                      }}
+                      onOpenTools={features.socketRecolor ? () => setView('tools') : undefined}
+                      onOpenDustExplore={features.dustExplorer ? () => setView('dust') : undefined}
+                      onOpenDivExplore={features.divCards ? () => setView('divcards') : undefined}
+                      onOpenWiki={externalLinkHandler('wiki', overlayData?.item)}
+                      onOpenPoeDb={externalLinkHandler('poedb', overlayData?.item)}
+                      onOpenNinja={ninjaLinkHandler(overlayData?.item, overlayData?.priceInfo)}
+                      tierSisterOpen={tierSisterOpen}
+                      onToggleTierSister={() => setTierSisterOpen((v) => !v)}
+                      tierSisterSide={cursorSide === 'left' ? 'right' : 'left'}
+                      currentZone={currentZone}
+                      useCurrentZoneAreaLevel={settings?.useCurrentZoneAreaLevel ?? false}
+                      onToggleZoneAreaLevel={handleToggleZoneAreaLevel}
+                    />
+                  </div>
                 )}
                 {view === 'tools' && overlayData && features.socketRecolor && (
                   <SocketRecolor
@@ -1048,6 +1010,7 @@ export default function App(): JSX.Element {
                       modHighlight={settings?.tradeModHighlight}
                       showNudger={settings?.tradeShowNudger}
                       showSearchLabels={settings?.tradeShowSearchLabels}
+                      searchOnHover={settings?.tradeSearchOnHover}
                       league={priceCheckData.league}
                       poeVersion={poeVersion ?? 1}
                       chaosPerDivine={priceCheckData.chaosPerDivine}
@@ -1081,10 +1044,18 @@ export default function App(): JSX.Element {
                   // hydrates with the PoE1 default, locking in the wrong namespace.
                   // Also gate on settings so the hotkey bind row has live data.
                   <div className="flex-col flex-1 min-h-0" style={{ display: view === 'regex' ? 'flex' : 'none' }}>
-                    <RegexTool settings={settings} update={updateSetting} tryHotkey={regexTryHotkey} />
+                    <RegexTool
+                      // Mounts hidden before the game attaches, so wait for the real height.
+                      initialSaveOpen={
+                        gameBounds && view === 'regex' ? contentMaxHeight > 720 * (settings.fontScale ?? 1) : undefined
+                      }
+                      settings={settings}
+                      update={updateSetting}
+                      tryHotkey={regexTryHotkey}
+                    />
                   </div>
                 )}
-                {view === 'audit' && overlayData && overlayData.matches.length > 0 && (
+                {view === 'audit' && overlayData && (
                   <AuditView
                     overlayData={overlayData}
                     selectedBpIndex={selectedBpIndex}
@@ -1140,6 +1111,7 @@ export default function App(): JSX.Element {
               side={cursorSide}
               layout={layout}
               size={settings.overlaySize ?? {}}
+              beforeResize={rememberRow}
               preview={setResizePreview}
               commit={(size) => updateSetting('overlaySize', size)}
             />
@@ -1157,7 +1129,7 @@ export default function App(): JSX.Element {
           onOpenExternal={(url) => window.api.openExternal(url)}
           onTabsChange={setPluginTabs}
           onOpenPluginTab={(pluginId) => {
-            setView(`plugin:${pluginId}` as View)
+            openView(`plugin:${pluginId}` as View)
             void window.api.pluginShowOverlay()
           }}
           onCopyAndEvaluateItem={(opts) => window.api.pluginTriggerMainHotkey(opts)}

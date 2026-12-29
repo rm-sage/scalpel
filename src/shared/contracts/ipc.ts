@@ -60,6 +60,7 @@ export const IPC_CHANNELS = {
     QUICK_UPDATE: 'quick-update-filter',
     MERGE: 'merge-online-filter',
     ONLINE_FILTER_CHANGED_EVENT: 'online-filter-changed',
+    STATE_EVENT: 'online-sync-state',
   },
 
   PRICES: {
@@ -139,7 +140,6 @@ export const IPC_CHANNELS = {
     OVERLAY_REATTACH_EVENT: 'overlay-reattach',
     PRICE_CHECK_EVENT: 'price-check',
     PRICE_CHECK_OPEN_EVENT: 'price-check-open',
-    FILTER_HOTKEY_OPEN_EVENT: 'filter-hotkey-open',
     ZONE_CHANGED_EVENT: 'zone-changed',
     POE_VERSION_EVENT: 'poe-version',
     LEAGUE_UPDATED_EVENT: 'league-updated',

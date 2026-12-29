@@ -51,7 +51,7 @@ describe('fork invariant: the Craft of Exile macro is present', () => {
 // own tests would stay green if a merge dropped them.
 describe('fork invariant: overlays never exactly match a screen (iCUE)', () => {
   it.each([
-    ['packages/platform/src/native/backend.ts', "adoptOverlay: id === 'windows' ? avoidExactScreenSize"],
+    ['packages/platform/src/overlay-window-backend.ts', "adoptOverlay: id === 'windows' ? avoidExactScreenSize"],
     ['src/main/overlay.ts', 'windowTracker.adoptOverlay(overlayWindow)'],
     ['src/main/windowing/window.ts', 'windowTracker.adoptOverlay(win)'],
   ])('%s still applies it', (file, line) => {

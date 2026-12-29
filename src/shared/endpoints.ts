@@ -79,6 +79,13 @@ export const POE_NINJA_EXCHANGE_DETAILS: Record<1 | 2, string> = {
 /** Scalpel's website (download, FAQ). Linked from the trade extension's "connect Scalpel" slot. */
 export const SCALPEL_SITE_URL = 'https://scalpel.fourth.party'
 
+/** Scalpel Trade browser extension on the Chrome Web Store (also installs in Edge). */
+export const SCALPEL_TRADE_STORE_URL =
+  'https://chromewebstore.google.com/detail/scalpel-trade/cmfpimncnhihbfadlhibckbkoalohhna'
+
+/** Scalpel Trade on Firefox Add-ons. No locale in the path: Mozilla redirects to the visitor's own. */
+export const SCALPEL_TRADE_FIREFOX_URL = 'https://addons.mozilla.org/firefox/addon/scalpel-trade/'
+
 /** Scalpel's GitHub repo home. Base for the release/issue URLs below and the
  *  Support Development link in Settings. */
 export const GITHUB_REPO_URL = 'https://github.com/scalpelpoe/scalpel'
@@ -213,3 +220,10 @@ export const TRADE_SELECTORS_URL =
   'https://raw.githubusercontent.com/scalpelpoe/scalpel/main/packages/trade-extension/data/selectors.json'
 export const TRADE_SELECTORS_MANIFEST_URL =
   'https://raw.githubusercontent.com/scalpelpoe/scalpel/main/packages/trade-extension/data/selectors-manifest.json'
+
+/** Scalpel Trade extension: which stats each base and unique can have, one file per game, + its hash manifest. A daily
+ *  job puts them on a branch of their own (publish-mod-data.yml), so `main` doesn't have them. */
+export const MOD_POOLS_MANIFEST_URL =
+  'https://raw.githubusercontent.com/scalpelpoe/scalpel/mod-data/mod-pools-manifest.json'
+/** Append `mod-pools-poe1.json` / `mod-pools-poe2.json`. */
+export const MOD_POOLS_BASE_URL = 'https://raw.githubusercontent.com/scalpelpoe/scalpel/mod-data/'

@@ -33,10 +33,14 @@ export interface AppSettings {
   hotkey: string
   priceCheckHotkey: string
   overlayOpacity: number
+  /** Original frame scale, including automatic high-resolution defaults. */
   overlayScale: number
+  /** Content zoom. A missing or reset override follows the fitted frame scale.
+   *  Ignored, but kept, while overlayResizable is off. */
+  overlayZoom?: number | null
   /** Panel width and maximum height before zoom. Omit either axis to fit it automatically. */
   overlaySize?: { width?: number; height?: number }
-  /** Shows the drag handles on the panel edges. Off by default. */
+  /** Shows the drag handles on the panel edges and allows content zoom. Off by default. */
   overlayResizable?: boolean
   /** Accessibility: multiplies every CSS font-size/line-height (see postcss.config.js). */
   fontScale?: number
@@ -76,7 +80,10 @@ export interface AppSettings {
   tradeKeepUncheckedVisible?: boolean
   /** Accessibility: render unchecked price-check rows at full opacity. */
   tradeNoFadeUnchecked?: boolean
+  /** Skip the initial search when opening Price Check. */
   tradeNeverAutoSearch?: boolean
+  /** Run a changed search on entering Search Again. Defaults to on. */
+  tradeSearchOnHover?: boolean
   /** Talk to the Scalpel Trade browser extension over a loopback link. */
   tradeLinkEnabled: boolean
   /** The Firefox installs the user allowed: `moz-extension://` origins, one random id per install. */
@@ -112,6 +119,9 @@ export interface AppSettings {
   lastProfileIdPoe1: string
   lastProfileIdPoe2: string
   startInTray: boolean
+  /** Windows only, read once at launch. Works around GPU drivers that paint the
+   *  transparent overlay opaque black over the game (#49). */
+  disableGpuRasterization?: boolean
   appWindowPosition?: { x: number; y: number }
   /** Per-plugin overlay window geometry, keyed by plugin id. Written when the
    *  user moves or resizes a plugin's overlay window, read back when the plugin

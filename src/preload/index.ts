@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC_CHANNELS } from '@shared/contracts/ipc'
+import type { RegexTradeMod } from '@shared/contracts/regex'
+import type { FilterSyncStatus } from '@shared/filter-sync'
 import type { BugReportResult, RendererDiagnosticPayload } from '@shared/diagnostics'
 import type {
   AppSettings,
@@ -16,6 +18,7 @@ import type {
   RadialOpenPayload,
   RadialPendingState,
   RemovalPreview,
+  ItemView,
   OverlayData,
   PoeProfileSummary,
   ProfileSettingKey,
@@ -171,8 +174,9 @@ export const api = {
   hideItem: (
     baseType: string,
     itemJson: string,
+    maxStack?: number,
   ): Promise<{ ok: boolean; error?: string; hiddenIn?: string; removedFrom?: string[] }> =>
-    ipcRenderer.invoke('hide-item', baseType, itemJson),
+    ipcRenderer.invoke('hide-item', baseType, itemJson, maxStack),
   previewFallThrough: (blockIndex: number, itemJson: string): Promise<RemovalPreview> =>
     ipcRenderer.invoke('preview-fall-through', blockIndex, itemJson),
   batchMoveItemTier: (
@@ -343,8 +347,8 @@ export const api = {
   },
 
   // Event subscriptions
-  onOverlayData: (cb: (data: OverlayData) => void): (() => void) => {
-    const handler = (_: Electron.IpcRendererEvent, data: OverlayData): void => cb(data)
+  onOverlayData: (cb: (data: OverlayData, view?: ItemView) => void): (() => void) => {
+    const handler = (_: Electron.IpcRendererEvent, data: OverlayData, view?: ItemView): void => cb(data, view)
     ipcRenderer.on('overlay-data', handler)
     return () => ipcRenderer.removeListener('overlay-data', handler)
   },
@@ -493,11 +497,6 @@ export const api = {
     const handler = (): void => cb()
     ipcRenderer.on(IPC_CHANNELS.OVERLAY.PRICE_CHECK_OPEN_EVENT, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.OVERLAY.PRICE_CHECK_OPEN_EVENT, handler)
-  },
-  onFilterHotkeyOpen: (cb: () => void): (() => void) => {
-    const handler = (): void => cb()
-    ipcRenderer.on('filter-hotkey-open', handler)
-    return () => ipcRenderer.removeListener('filter-hotkey-open', handler)
   },
   onGameSwitchPrompt: (cb: (target: 1 | 2) => void): (() => void) => {
     const handler = (_: Electron.IpcRendererEvent, target: 1 | 2): void => cb(target)
@@ -653,16 +652,16 @@ export const api = {
   }> => ipcRenderer.invoke('map-regex-trade', params),
   waystoneRegexTrade: (params: {
     tier: number
-    avoidTexts: string[]
-    wantTexts: string[]
+    avoidMods: RegexTradeMod[]
+    wantMods: RegexTradeMod[]
     wantMode: 'any' | 'all'
-    wantValues: Record<number, number>
-    avoidValues: Record<number, number>
     qualifiers: {
       corrupted: boolean
       uncorrupted: boolean
       delirious: boolean
       anyPack: boolean
+      rarity: { normal: boolean; magic: boolean; rare: boolean }
+      revives: { min: number; max: number }
     }
     quantities: {
       packSize: number | null
@@ -697,9 +696,8 @@ export const api = {
     remainingIds: string[]
   }> => ipcRenderer.invoke('waystone-regex-trade', params),
   tabletRegexTrade: (params: {
-    wantTexts: string[]
+    wantMods: RegexTradeMod[]
     wantMode: 'any' | 'all'
-    wantValues: Record<number, number>
     rarity: { normal: boolean; magic: boolean; rare: boolean }
     typeFlags: Record<string, boolean>
     uses: { enabled: boolean; value: number }
@@ -800,7 +798,12 @@ export const api = {
 
   // Online filter sync
   checkForOnlineUpdate: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('check-online-update'),
-  getOnlineSyncStatus: (): Promise<{ hasOnlineSource: boolean }> => ipcRenderer.invoke('online-sync-status'),
+  getOnlineSyncStatus: (): Promise<FilterSyncStatus> => ipcRenderer.invoke('online-sync-status'),
+  onOnlineSyncState: (cb: (status: FilterSyncStatus) => void): (() => void) => {
+    const handler = (_: Electron.IpcRendererEvent, status: FilterSyncStatus): void => cb(status)
+    ipcRenderer.on('online-sync-state', handler)
+    return () => ipcRenderer.removeListener('online-sync-state', handler)
+  },
   getFilterResetAvailability: (): Promise<{ canReset: boolean }> => ipcRenderer.invoke('filter-reset-availability'),
   resetFilterToOnline: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('reset-filter-to-online'),
   getFilterChanges: (): Promise<FilterChange[]> => ipcRenderer.invoke('get-filter-changes'),
@@ -816,6 +819,7 @@ export const api = {
       removed: number
     }
     conflicts?: Array<{ description: string; actionType: string }>
+    unresolved?: string[]
   }> => ipcRenderer.invoke('quick-update-filter'),
   mergeOnlineFilter: (
     onlineFilterName: string,
@@ -1095,6 +1099,7 @@ export const api = {
       defaultSize?: { width: number; height: number }
       defaultPosition?: { fracX: number; fracY: number }
       snapPositions?: { fracX: number; fracY: number }[]
+      focusOnOpen?: boolean
       mode?: 'window' | 'annotation'
       dismissOnEscape?: boolean
       dismissOnGameClick?: boolean

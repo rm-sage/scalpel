@@ -91,7 +91,10 @@ export function ModList({
               }}
             >
               <div className="w-2 h-2 rounded-full shrink-0" style={{ background: color }} />
-              <span className="text-[11px] uppercase tracking-wider font-bold flex-1" style={{ color }}>
+              <span
+                className="text-[11px] uppercase tracking-wider font-bold flex-1 min-w-0 break-words"
+                style={{ color }}
+              >
                 {label}
               </span>
               {selectedInGroup > 0 && (
@@ -112,6 +115,7 @@ export function ModList({
                 return (
                   <div
                     key={mod.id}
+                    data-reading-row
                     onClick={() => toggle(mod.id)}
                     role={onValueChange ? undefined : 'checkbox'}
                     aria-checked={onValueChange ? undefined : isSelected}
@@ -122,13 +126,27 @@ export function ModList({
                         toggle(mod.id)
                       }
                     }}
-                    className="flex items-center gap-2 px-3 py-[4px] cursor-pointer select-none transition-colors"
+                    className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 px-3 py-[4px] cursor-pointer select-none transition-colors"
                     style={{
                       background: isSelected ? selectedTint : zebraRowBg(mi),
                     }}
                   >
-                    <RegexCheckbox checked={isSelected} color={tabColor} />
-                    <span className={`${ROW_LABEL_CLASS} min-w-0 flex-1 break-words`}>
+                    {onValueChange ? (
+                      // Let activation bubble to the row, just like a click on its label.
+                      // Keep the editor and risk control outside the checkbox.
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={isSelected}
+                        aria-label={formatModText(mod.text)}
+                        className="shrink-0 bg-transparent p-0"
+                      >
+                        <RegexCheckbox checked={isSelected} color={tabColor} />
+                      </button>
+                    ) : (
+                      <RegexCheckbox checked={isSelected} color={tabColor} />
+                    )}
+                    <span className={`${ROW_LABEL_CLASS} min-w-0 grow basis-[min(12em,70%)] break-words`}>
                       {formatModText(mod.text)}
                       {mod.detail && (
                         <span
@@ -148,6 +166,7 @@ export function ModList({
                         onMouseDown={(e) => e.stopPropagation()}
                       >
                         <ScrubInput
+                          label={formatModText(mod.text)}
                           value={values?.[mod.id] ?? null}
                           placeholder={valueHint}
                           onChange={(v) => onValueChange(mod.id, v)}
