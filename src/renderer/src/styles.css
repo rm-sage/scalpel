@@ -114,6 +114,21 @@ button.btn-bounce:active {
   transform: scale(1.18);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  button.btn-bounce:active {
+    transform: none;
+  }
+  .readable-ui,
+  .readable-ui *,
+  button.btn-bounce {
+    /* Keep animationend and transitionend for panel cleanup. */
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* Ghost variant: no idle bg, opaque hover/selected. Used for the whiteboard
  * toolbar's tool buttons, where the toolbar pill itself provides the surface
  * and tool buttons should melt into it until interacted with. */
@@ -167,7 +182,6 @@ select {
   cursor: pointer;
   padding: 10px 12px;
   font-size: 12px;
-  font-family: var(--font-mono);
   -webkit-appearance: none;
   appearance: none;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='rgba(255,255,255,0.4)' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
@@ -253,6 +267,7 @@ input[type='range']:focus {
   text-wrap: balance;
 }
 .readable-ui :is(button, input, select, textarea, [role='button']):focus-visible,
+.readable-ui [role='switch']:focus-visible,
 .readable-ui .setting-box:has(select:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -264,6 +279,16 @@ input[type='range']:focus {
 .readable-ui .setting-box .value.placeholder {
   color: var(--text-dim);
   opacity: 1;
+}
+
+.tab-visibility[aria-pressed='false']::after {
+  content: '';
+  position: absolute;
+  width: 85%;
+  height: 2px;
+  background: currentColor;
+  box-shadow: 0 0 0 1px var(--bg-solid);
+  transform: rotate(-45deg);
 }
 
 /* The hit zones are inside the overlay's click-through rectangle. The grip
@@ -297,7 +322,7 @@ button.panel-resize:is(.panel-resize-width, .panel-resize-height)::after {
   position: absolute;
   inset: 0;
   margin: auto;
-  opacity: 0;
+  opacity: 0.75;
 }
 button.panel-resize-width::after {
   width: 4px;
@@ -347,8 +372,17 @@ button.panel-resize-both.left-0 {
   flex: none;
   overflow: visible;
 }
-.compact-price .exchange-rate-chip:not(:hover) .exchange-rate-tooltip {
-  display: none !important;
+/* Too short to spare the room: only the category bar stays at the top. */
+.compact-price .price-pinned {
+  position: relative;
+  top: auto;
+}
+/* Tabbing to something above must not leave it behind the pinned rows. */
+.price-list :is(button, input, [tabindex]) {
+  scroll-margin-top: calc(var(--dock-bar, 0px) + var(--dock-search, 0px) + 28px);
+}
+.price-list .sticky :is(button, [tabindex]) {
+  scroll-margin-top: 0;
 }
 /* Positioned so the badges' screen-reader text scrolls with its row. Otherwise
    it counts towards the workspace, which then gets a second scrollbar. */
@@ -368,6 +402,18 @@ button.panel-resize-both.left-0 {
 .compact-regex .regex-workspace > .overflow-y-auto {
   flex: none;
   overflow: visible;
+}
+@container regex (width < 18em) {
+  .regex-workspace .setting-box {
+    flex-wrap: wrap;
+    gap: 0.25em;
+  }
+  .regex-workspace .setting-box .value {
+    flex: 1 1 9em;
+  }
+  .regex-workspace .setting-box button.primary {
+    margin-left: auto;
+  }
 }
 .readable-ui button.panel-resize:is(:hover, :active, :focus-visible) {
   background: transparent;
@@ -400,7 +446,7 @@ input[type='number']::-webkit-outer-spin-button {
   }
 
   .settings-section-title {
-    @apply text-[10px] text-accent tracking-[0.15em] uppercase font-bold;
+    @apply text-[12px] text-accent tracking-[0.12em] uppercase font-bold;
   }
 
   .setting-box {
@@ -409,6 +455,10 @@ input[type='number']::-webkit-outer-spin-button {
   }
   .setting-box .value {
     @apply font-mono text-xs text-text truncate;
+  }
+  .setting-box[role='switch'] .value {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .setting-box .value.dim {
     @apply text-text-dim;
@@ -752,9 +802,6 @@ body.dragging * {
 .rate-limit-bar:hover .rate-limit-tooltip {
   opacity: 1 !important;
 }
-.exchange-rate-chip:hover .exchange-rate-tooltip {
-  opacity: 1 !important;
-}
 
 /* ─── Skeleton shimmer ────────────────────────────────────────────────────── */
 /* Overlay that sweeps a soft highlight across a neutral placeholder background.
@@ -775,5 +822,44 @@ body.dragging * {
   }
   100% {
     transform: translateX(100%);
+  }
+}
+
+/* A stat's text where its tier chip sits over the end of the last line. The text
+ * fades out before the chip; --under-chip: 1 brings the hidden part back. */
+@property --under-chip {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+.stat-text-under-chip {
+  flex: 1;
+  transition: --under-chip 150ms;
+  mask:
+    linear-gradient(#000, #000) top / 100% calc(100% - 1lh) no-repeat,
+    linear-gradient(
+      to right,
+      #000 calc(100% - var(--chip-width) - 32px),
+      rgb(0 0 0 / var(--under-chip)) calc(100% - var(--chip-width) - 4px)
+    )
+    bottom / 100% 1lh no-repeat;
+}
+
+/* Runs along the top of the old results while a new search is out. */
+.results-loading-line {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 35%;
+  height: 2px;
+  background: var(--accent);
+  animation: results-loading-line 1s linear infinite;
+}
+@keyframes results-loading-line {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(286%);
   }
 }

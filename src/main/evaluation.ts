@@ -5,7 +5,7 @@ import type Store from 'electron-store'
 import { craftOfExileUrl as craftOfExileRawUrl } from '@shared/external-link'
 import { isTownOrHideout } from '@shared/is-town-or-hideout'
 import { IPC_CHANNELS } from '@shared/contracts/ipc'
-import type { AppSettings, OverlayData, PoeItem } from '@shared/types'
+import type { AppSettings, ItemView, OverlayData, PoeItem } from '@shared/types'
 import { buildTierGroup } from './filter/tier-group'
 import { getCurrentZone } from './client-log'
 import { snapshotClipboard } from './clipboard-preserve'
@@ -55,7 +55,7 @@ export function setEvaluationStore(s: Store<AppSettings>): void {
   storeRef = s
 }
 
-function applyZoneAreaLevel(item: PoeItem): PoeItem {
+export function applyZoneAreaLevel(item: PoeItem): PoeItem {
   if (!storeRef?.get('useCurrentZoneAreaLevel')) return item
   const zone = getCurrentZone()
   if (!zone) return item
@@ -79,7 +79,11 @@ export function clearLastEvaluatedItem(): void {
   lastEvaluatedItem = null
 }
 
-export function evaluateAndSend(item: PoeItem): void {
+/** Evaluate `item` and send it to the overlay. `view` is the tab the user asked for
+ *  and travels with the item, so a request can't outlive the press that made it.
+ *  Leave it out for a refresh (an edit, a filter reload): the panel updates in place,
+ *  and a closed one stays closed. */
+export function evaluateAndSend(item: PoeItem, view?: ItemView): void {
   lastEvaluatedItem = item
   const effective = applyZoneAreaLevel(item)
   const currentFilter = getCurrentFilter()
@@ -146,7 +150,7 @@ export function evaluateAndSend(item: PoeItem): void {
             ? 'left'
             : 'right'
     win.webContents.send('cursor-side', side)
-    win.webContents.send('overlay-data', payload)
+    win.webContents.send('overlay-data', payload, view)
   }
 }
 
@@ -291,7 +295,7 @@ async function captureItemFromClipboard(
  *
  * `opts.dispatch` defaults to true. When explicitly false, this is a private read:
  * the item is captured and returned to the caller alone. `evaluateAndSend` (which
- * pushes `overlay-data` and hijacks the main overlay's view to 'item') and
+ * pushes `overlay-data` and moves the main overlay to `opts.view`, 'item' by default) and
  * `preloadPriceCheck` (which warms the price-check pipeline) are both skipped, and
  * since nothing is evaluated against a filter, the no-filter early return does not
  * apply either - no filter needs to be loaded, and `no-filter-loaded` is not sent.
@@ -299,7 +303,7 @@ async function captureItemFromClipboard(
 export async function runMainHotkeyFlow(
   store: Store<AppSettings>,
   isElevated: () => boolean,
-  opts?: { showOverlay?: boolean; dispatch?: boolean },
+  opts?: { showOverlay?: boolean; dispatch?: boolean; view?: ItemView },
 ): Promise<PoeItem | null> {
   const showOverlayFlag = opts?.showOverlay ?? true
   const dispatchFlag = opts?.dispatch ?? true
@@ -317,26 +321,26 @@ export async function runMainHotkeyFlow(
   if (!item) return null
 
   if (dispatchFlag) {
-    evaluateAndSend(item)
+    // Without the overlay there is no view to pick: it must not appear on its own.
+    evaluateAndSend(item, showOverlayFlag ? (opts?.view ?? 'item') : undefined)
     preloadPriceCheck(item, store)
   }
   if (showOverlayFlag) showOverlay()
   return item
 }
 
-export function createHotkeyHandler(store: Store<AppSettings>, isElevated: () => boolean): () => Promise<void> {
-  return async function onHotkeyFired(): Promise<void> {
+export function createHotkeyHandler(
+  store: Store<AppSettings>,
+  isElevated: () => boolean,
+): (view?: ItemView) => Promise<void> {
+  return async function onHotkeyFired(view = 'item'): Promise<void> {
     if (hotkeyProcessing) return
     hotkeyProcessing = true
 
     try {
       lastCursorX = desktop.getCursorScreenPoint()?.x ?? lastCursorX
 
-      // Flag the next overlay-data as "came from the filter hotkey" so the renderer
-      // forces the item view, even when the user was on pricecheck/audit with the
-      // same item already loaded (cache hit -> no view change without this).
-      getOverlayWindow()?.webContents.send('filter-hotkey-open')
-      await runMainHotkeyFlow(store, isElevated)
+      await runMainHotkeyFlow(store, isElevated, { view })
     } catch (err) {
       console.error('[hotkey] Error during hotkey processing:', err)
     } finally {
@@ -351,6 +355,7 @@ export async function runPriceCheck(item: PoeItem, store: Store<AppSettings>): P
   getOverlayWindow()?.webContents.send(IPC_CHANNELS.OVERLAY.PRICE_CHECK_OPEN_EVENT)
   await preloadPriceCheck(item, store)
   showOverlay()
+  // No view: the event above already switched, and the user may have moved on since.
   if (getCurrentFilter()) evaluateAndSend(item)
 }
 

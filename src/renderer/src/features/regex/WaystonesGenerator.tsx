@@ -4,7 +4,8 @@ import {
   AFFIX_BADGES,
   TAB_COLORS,
   formatModText,
-  RegexCheckbox,
+  ROW_LABEL_CLASS,
+  ToggleRow,
   useRegexKey,
   usePersistedSet,
   usePersistedString,
@@ -37,13 +38,16 @@ import { generateWaystonePresetTags } from './waystone-preset-tags'
 import { useRegexTrade } from './useRegexTrade'
 import { WaystoneTierPicker } from './WaystoneTierPicker'
 import { TradeResults } from './TradeResults'
-import { buildRangeHints } from './selected-option-regex'
+import { buildRangeHints, selectedTradeMods } from './selected-option-regex'
 import type { RegexPreset } from '@shared/types'
 import type { GeneratorHandle, GeneratorProps } from './generator-types'
 
 type Tab = 'qualifiers' | 'avoid' | 'want'
 type WantMode = 'any' | 'all'
 type TradePanel = 'picker' | 'results' | null
+
+const QUALIFIER_ROW = 'flex flex-wrap items-center justify-end gap-2 px-3 py-[6px]'
+const QUALIFIER_LABEL = `${ROW_LABEL_CLASS} min-w-0 grow basis-[min(9em,100%)] break-words`
 
 const ENGLISH_TEXT_BY_ID = new Map(WAYSTONE_MODS.map((m) => [m.id, formatModText(m.text)]))
 
@@ -236,17 +240,15 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
 
   // ---- Trade search ---------------------------------------------------------
   const handlePick = async (pickedTier: number): Promise<void> => {
-    const avoidTexts = WAYSTONE_MODS.filter((m) => avoid.has(m.id)).map((m) => m.text)
-    const wantTexts = WAYSTONE_MODS.filter((m) => want.has(m.id)).map((m) => m.text)
+    const avoidMods = selectedTradeMods(WAYSTONE_MODS, avoid, avoidValues, rangeHints)
+    const wantMods = selectedTradeMods(WAYSTONE_MODS, want, wantValues, rangeHints)
     await trade.runSearch(() =>
       window.api.waystoneRegexTrade({
         tier: pickedTier,
-        avoidTexts,
-        wantTexts,
+        avoidMods,
+        wantMods,
         wantMode,
-        wantValues,
-        avoidValues,
-        qualifiers: { corrupted, uncorrupted, delirious, anyPack },
+        qualifiers: { corrupted, uncorrupted, delirious, anyPack, rarity, revives },
         quantities: { packSize, monsterEffectiveness, monsterRarity, itemRarity, dropChance },
       }),
     )
@@ -568,8 +570,9 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
               return (
                 <button
                   key={t}
+                  aria-pressed={isActive}
                   onClick={() => setTab(t)}
-                  className={`flex-1 flex items-center justify-between px-3 text-[11px] py-[5px] border-none cursor-pointer transition-colors relative ${isActive ? 'regex-tab-active' : ''}`}
+                  className={`flex-1 min-w-[min(100%,9em)] flex flex-wrap items-center justify-between px-3 text-[11px] py-[5px] border-none cursor-pointer transition-colors relative ${isActive ? 'regex-tab-active' : ''}`}
                   style={{
                     background: isActive ? 'var(--bg-solid)' : 'transparent',
                     color: isActive ? color : 'var(--text-dim)',
@@ -586,7 +589,7 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
                     if (!isActive) e.currentTarget.style.background = 'transparent'
                   }}
                 >
-                  <span className="flex items-center gap-[6px]">
+                  <span className="flex items-center gap-[6px] [overflow-wrap:anywhere]">
                     {t === 'qualifiers' && (
                       <AddOne size={18} theme="two-tone" fill={['currentColor', 'rgba(255,255,255,0.2)']} />
                     )}
@@ -624,11 +627,12 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
                 {quantityRows.map(([label, value, setValue], i) => (
                   <div
                     key={label}
-                    className="flex items-center gap-2 px-3 py-[6px]"
+                    className={QUALIFIER_ROW}
                     style={{ background: i % 2 ? 'rgba(255,255,255,0.02)' : 'transparent' }}
                   >
-                    <span className="text-[11px] flex-1 text-text">{label}</span>
+                    <span className={QUALIFIER_LABEL}>{label}</span>
                     <ScrubInput
+                      label={label}
                       value={value > 0 ? value : null}
                       placeholder="--"
                       step={1}
@@ -640,18 +644,24 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
               </QualifierSection>
 
               <QualifierSection label={m.regex_waystone_sec_tier()}>
-                <div className="flex items-center gap-2 px-3 py-[6px]">
-                  <span className="text-[11px] flex-1 text-text">{m.regex_waystone_min_tier()}</span>
+                <div className={QUALIFIER_ROW}>
+                  <span className={QUALIFIER_LABEL}>{m.regex_waystone_min_tier()}</span>
                   <ScrubInput
+                    label={m.regex_waystone_min_tier()}
+                    min={1}
+                    max={16}
                     value={tierMin}
                     placeholder="1"
                     step={1}
                     onChange={(v) => setTierMin(v == null ? 1 : Math.max(1, Math.min(16, v)))}
                   />
                 </div>
-                <div className="flex items-center gap-2 px-3 py-[6px]" style={{ background: 'rgba(255,255,255,0.02)' }}>
-                  <span className="text-[11px] flex-1 text-text">{m.regex_waystone_max_tier()}</span>
+                <div className={QUALIFIER_ROW} style={{ background: 'rgba(255,255,255,0.02)' }}>
+                  <span className={QUALIFIER_LABEL}>{m.regex_waystone_max_tier()}</span>
                   <ScrubInput
+                    label={m.regex_waystone_max_tier()}
+                    min={1}
+                    max={16}
                     value={tierMax}
                     placeholder="16"
                     step={1}
@@ -661,24 +671,45 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
               </QualifierSection>
 
               <QualifierSection label={m.regex_sec_rarity()}>
-                <ToggleRow label={m.regex_rarity_normal()} checked={rarityNormal} onChange={setRarityNormal} />
-                <ToggleRow label={m.regex_rarity_magic()} checked={rarityMagic} onChange={setRarityMagic} alt />
-                <ToggleRow label={m.regex_rarity_rare()} checked={rarityRare} onChange={setRarityRare} />
+                <ToggleRow
+                  label={m.regex_rarity_normal()}
+                  checked={rarityNormal}
+                  onChange={() => setRarityNormal(!rarityNormal)}
+                />
+                <ToggleRow
+                  label={m.regex_rarity_magic()}
+                  checked={rarityMagic}
+                  onChange={() => setRarityMagic(!rarityMagic)}
+                  alt
+                />
+                <ToggleRow
+                  label={m.regex_rarity_rare()}
+                  checked={rarityRare}
+                  onChange={() => setRarityRare(!rarityRare)}
+                />
               </QualifierSection>
 
               <QualifierSection label={m.regex_waystone_sec_revives()}>
-                <div className="flex items-center gap-2 px-3 py-[6px]">
-                  <span className="text-[11px] flex-1 text-text">{m.regex_waystone_min_revives()}</span>
+                <div className={QUALIFIER_ROW}>
+                  <span className={QUALIFIER_LABEL}>{m.regex_waystone_min_revives()}</span>
                   <ScrubInput
+                    label={m.regex_waystone_min_revives()}
+                    allowZero
+                    min={0}
+                    max={6}
                     value={revivesMin}
                     placeholder="0"
                     step={1}
                     onChange={(v) => setRevivesMin(v == null ? 0 : Math.max(0, Math.min(6, v)))}
                   />
                 </div>
-                <div className="flex items-center gap-2 px-3 py-[6px]" style={{ background: 'rgba(255,255,255,0.02)' }}>
-                  <span className="text-[11px] flex-1 text-text">{m.regex_waystone_max_revives()}</span>
+                <div className={QUALIFIER_ROW} style={{ background: 'rgba(255,255,255,0.02)' }}>
+                  <span className={QUALIFIER_LABEL}>{m.regex_waystone_max_revives()}</span>
                   <ScrubInput
+                    label={m.regex_waystone_max_revives()}
+                    allowZero
+                    min={0}
+                    max={6}
                     value={revivesMax}
                     placeholder="6"
                     step={1}
@@ -689,18 +720,37 @@ export const WaystonesGenerator = forwardRef<GeneratorHandle, GeneratorProps>(fu
               </QualifierSection>
 
               <QualifierSection label={m.regex_waystone_sec_corruption()}>
-                <ToggleRow label={m.regex_corrupted()} checked={corrupted} onChange={setCorrupted} />
-                <ToggleRow label={m.regex_uncorrupted()} checked={uncorrupted} onChange={setUncorrupted} alt />
+                <ToggleRow label={m.regex_corrupted()} checked={corrupted} onChange={() => setCorrupted(!corrupted)} />
+                <ToggleRow
+                  label={m.regex_uncorrupted()}
+                  checked={uncorrupted}
+                  onChange={() => setUncorrupted(!uncorrupted)}
+                  alt
+                />
               </QualifierSection>
 
               <QualifierSection label={m.regex_waystone_sec_extra()}>
-                <ToggleRow label={m.regex_waystone_delirious()} checked={delirious} onChange={setDelirious} />
-                <ToggleRow label={m.regex_waystone_any_pack()} checked={anyPack} onChange={setAnyPack} alt />
+                <ToggleRow
+                  label={m.regex_waystone_delirious()}
+                  checked={delirious}
+                  onChange={() => setDelirious(!delirious)}
+                />
+                <ToggleRow
+                  label={m.regex_waystone_any_pack()}
+                  checked={anyPack}
+                  onChange={() => setAnyPack(!anyPack)}
+                  alt
+                />
               </QualifierSection>
 
               <QualifierSection label={m.regex_sec_output()}>
-                <ToggleRow label={m.regex_waystone_round10()} checked={round10} onChange={setRound10} />
-                <ToggleRow label={m.regex_waystone_over100()} checked={over100} onChange={setOver100} alt />
+                <ToggleRow label={m.regex_waystone_round10()} checked={round10} onChange={() => setRound10(!round10)} />
+                <ToggleRow
+                  label={m.regex_waystone_over100()}
+                  checked={over100}
+                  onChange={() => setOver100(!over100)}
+                  alt
+                />
               </QualifierSection>
             </div>
           )}
@@ -738,31 +788,6 @@ function QualifierSection({ label, children }: { label: string; children: React.
         <span className="text-[11px] uppercase tracking-wider font-bold flex-1 text-text">{label}</span>
       </div>
       {children}
-    </div>
-  )
-}
-
-function ToggleRow({
-  label,
-  checked,
-  onChange,
-  alt = false,
-}: {
-  label: string
-  checked: boolean
-  onChange: (b: boolean) => void
-  alt?: boolean
-}): JSX.Element {
-  return (
-    <div
-      className="flex items-center gap-2 px-3 py-[6px] cursor-pointer select-none"
-      style={{ background: alt ? 'rgba(255,255,255,0.02)' : 'transparent' }}
-      onClick={() => onChange(!checked)}
-    >
-      <RegexCheckbox checked={checked} color={TAB_COLORS.qualifiers} />
-      <span className="text-[11px] flex-1" style={{ color: checked ? 'var(--text)' : 'var(--text-dim)' }}>
-        {label}
-      </span>
     </div>
   )
 }

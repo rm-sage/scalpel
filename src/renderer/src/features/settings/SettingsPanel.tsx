@@ -18,13 +18,14 @@ import { ProfileManagerTab } from '../profiles/ProfileManagerTab'
 import { m } from '@shared/paraglide/messages.js'
 import { usePluginUpdates } from '../../plugins/use-plugin-updates'
 import { scaledPx } from '@renderer/shared/font-scale'
+import type { PanelLayout } from '@renderer/overlay/size'
 
 interface Props {
+  layout?: PanelLayout
   settings: RuntimeSettings
   onSettingsChange: (s: RuntimeSettings) => void
   mode: 'overlay' | 'app'
   onDone?: () => void
-  onOnlineFilterUpdated?: (name: string) => void
   onOnlineImport?: (name: string) => void
   onEditProfile?: (profile: PoeProfileSummary) => void
   /** Dev-only: re-enter the onboarding flow to review it. App mode only. */
@@ -69,11 +70,11 @@ const TAB_LABELS: Record<TabKey, () => string> = {
 }
 
 export function SettingsPanel({
+  layout,
   settings,
   onSettingsChange,
   mode,
   onDone: _onDone,
-  onOnlineFilterUpdated,
   onOnlineImport,
   onEditProfile,
   onShowOnboarding,
@@ -141,18 +142,20 @@ export function SettingsPanel({
   const isOverlay = mode === 'overlay'
 
   return (
-    <div className={`flex flex-col ${isOverlay ? 'gap-5 bg-bg-card rounded p-4 pb-5' : 'gap-6 pb-[18px]'} relative`}>
+    <div
+      className={`flex flex-col ${isOverlay ? 'gap-5 bg-bg-card rounded px-[min(4%,1rem)] pt-4 pb-5 [overflow-wrap:anywhere]' : 'gap-6 pb-[18px]'} relative`}
+    >
       {/* Local error banner (only shown when no onError handler lifts it out) */}
       {!onError && <ErrorBanner message={localError} tone={localErrorTone} />}
       <div className="flex flex-col gap-2">
-        <div className="flex items-baseline gap-2">
+        <div className="flex flex-wrap items-baseline gap-2">
           <h2
             className="section-title"
             style={!isOverlay ? { color: 'var(--accent)', fontSize: scaledPx(16), fontWeight: 700 } : undefined}
           >
             {m.settings_title()}
           </h2>
-          <span className="text-[9px] text-text-dim">v{__APP_VERSION__}</span>
+          <span className="text-[11px] text-text">v{__APP_VERSION__}</span>
         </div>
         <div className="flex flex-wrap gap-[6px]">
           {(TAB_KEYS as readonly TabKey[])
@@ -165,8 +168,9 @@ export function SettingsPanel({
             .map((t) => (
               <button
                 key={t}
+                aria-pressed={tab === t}
                 onClick={() => setTab(t)}
-                className={`text-[11px] px-3 py-1.5 inline-flex items-center gap-1.5 ${tab === t ? 'bg-accent text-bg-solid' : 'text-text-dim'}`}
+                className="text-[12px] px-3 py-1.5 inline-flex items-center gap-1.5 text-text aria-pressed:bg-accent aria-pressed:text-bg-solid"
               >
                 {TAB_LABELS[t]()}
                 {t === 'plugins' && pluginUpdateCount > 0 && (
@@ -188,7 +192,7 @@ export function SettingsPanel({
           onShowOnboarding={onShowOnboarding}
         />
       )}
-      {tab === 'view' && <ViewTab settings={settings} update={update} updateMany={updateMany} />}
+      {tab === 'view' && <ViewTab layout={layout} settings={settings} update={update} updateMany={updateMany} />}
       {tab === 'macros' && (
         <MacrosTab settings={settings} update={update} updateMany={updateMany} tryHotkey={tryHotkey} />
       )}
@@ -201,7 +205,6 @@ export function SettingsPanel({
           update={update}
           updateProfile={updateProfile}
           isOverlay={isOverlay}
-          onOnlineFilterUpdated={onOnlineFilterUpdated}
           onOnlineImport={onOnlineImport}
           onSettingsChange={onSettingsChange}
           tryHotkey={tryHotkey}

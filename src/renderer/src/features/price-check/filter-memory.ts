@@ -1,10 +1,14 @@
 // Exact-item filter memory: the last FILTER_MEMORY_LIMIT items whose price-check
 // filters the user changed from the defaults. Re-checking the exact same item
 // reopens where they left it (toggles, min/max, ternary chips, Settings
-// dropdowns, picked unid candidate). Kept in renderer localStorage, one list per
-// game, most-recent first.
+// dropdowns). Kept in renderer localStorage, one list per game, most-recent first.
+//
+// The picked unid candidate is deliberately not stored: unidentified uniques on
+// the same base and item level parse to the same item, so a remembered pick would
+// answer for a different unique.
 
 import type { PoeItem } from '@shared/types'
+import { isValidPriceOption } from '@shared/trade-price-options'
 import type { StatFilter } from './types'
 import type { ListedTime, PriceOption, StatusOption } from './search-settings'
 
@@ -29,7 +33,6 @@ interface RememberedFilter {
 export interface FilterMemoryEntry {
   filters: RememberedFilter[]
   settings: SessionSettings
-  selectedUnique: string | null
 }
 
 interface StoredEntry extends FilterMemoryEntry {
@@ -43,6 +46,7 @@ export interface MemoryStorage {
 }
 
 const storageKey = (poeVersion: 1 | 2): string => `scalpel-pc-memory-poe${poeVersion}`
+const currencyStorageKey = (poeVersion: 1 | 2): string => `scalpel-pc-currency-poe${poeVersion}`
 
 /** cyrb53: small, fast, well-distributed 53-bit string hash. */
 function hash53(str: string): string {
@@ -86,18 +90,15 @@ function sameSettings(a: SessionSettings, b: SessionSettings): boolean {
 export function snapshotSession(
   filters: StatFilter[],
   settings: SessionSettings,
-  selectedUnique: string | null,
   defaultFilters: StatFilter[],
   defaultSettings: SessionSettings,
-  defaultSelectedUnique: string | null,
 ): FilterMemoryEntry | null {
   const current = filters.map(rememberedOf)
   const base = defaultFilters.map(rememberedOf)
   const filtersChanged =
     current.length !== base.length || current.some((c, i) => c.id !== base[i].id || !sameFilter(c, base[i]))
-  if (!filtersChanged && sameSettings(settings, defaultSettings) && selectedUnique === defaultSelectedUnique)
-    return null
-  return { filters: current, settings: { ...settings }, selectedUnique }
+  if (!filtersChanged && sameSettings(settings, defaultSettings)) return null
+  return { filters: current, settings: { ...settings } }
 }
 
 /** Overlays a remembered state onto freshly matched filters. Null when the row
@@ -152,4 +153,57 @@ export function forgetItem(storage: MemoryStorage, poeVersion: 1 | 2, key: strin
   const entries = load(storage, poeVersion)
   const rest = entries.filter((e) => e.key !== key)
   if (rest.length !== entries.length) save(storage, poeVersion, rest)
+}
+
+const CATEGORY_CURRENCY_CLASSES = new Set(['Waystones', 'Tablet'])
+
+/** Item classes whose buyout currency is remembered per category instead of per exact item. */
+export function remembersCategoryCurrency(itemClass: string): boolean {
+  return CATEGORY_CURRENCY_CLASSES.has(itemClass)
+}
+
+function loadCategoryCurrencies(storage: MemoryStorage, poeVersion: 1 | 2): Record<string, PriceOption> {
+  const out: Record<string, PriceOption> = Object.create(null)
+  try {
+    const raw = storage.getItem(currencyStorageKey(poeVersion))
+    const parsed: unknown = raw ? JSON.parse(raw) : {}
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (CATEGORY_CURRENCY_CLASSES.has(k) && isValidPriceOption(v, poeVersion)) out[k] = v
+    }
+    return out
+  } catch {
+    return out
+  }
+}
+
+export function recallCategoryCurrency(
+  storage: MemoryStorage,
+  poeVersion: 1 | 2,
+  itemClass: string,
+): PriceOption | null {
+  if (!CATEGORY_CURRENCY_CLASSES.has(itemClass)) return null
+  return loadCategoryCurrencies(storage, poeVersion)[itemClass] ?? null
+}
+
+/** Saves (or clears when null) the remembered buyout currency for an eligible item class. */
+export function rememberCategoryCurrency(
+  storage: MemoryStorage,
+  poeVersion: 1 | 2,
+  itemClass: string,
+  option: PriceOption | null,
+): void {
+  if (!CATEGORY_CURRENCY_CLASSES.has(itemClass)) return
+  const map = loadCategoryCurrencies(storage, poeVersion)
+  if (option === null) {
+    if (!(itemClass in map)) return
+    delete map[itemClass]
+  } else {
+    map[itemClass] = option
+  }
+  try {
+    storage.setItem(currencyStorageKey(poeVersion), JSON.stringify(map))
+  } catch {
+    // Quota/serialization failure: memory is a convenience, never break price check.
+  }
 }
